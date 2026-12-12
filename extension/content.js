@@ -301,6 +301,7 @@
 
     segmenter = new CN.Segmenter({
       startedAt,
+      dropRepeats: !!adapter.rollingCaptions,
       onSegment: (seg) => {
         finalized.push(seg);
         send("segments", { sessionId: session.id, segments: [seg] });

@@ -374,3 +374,33 @@ test("a caption the recogniser corrects after a pause isn't written down twice",
   seg.flushIdle();
   assert.deepEqual(out, ["Hey there, this is a test of the caption", "and it keeps going"]);
 });
+
+test("Zoom's rolling captions: words already written down aren't written again", () => {
+  const out = [];
+  let t = 0;
+  const seg = new CN.Segmenter({ startedAt: 0, silenceMs: 1000, onSegment: (s) => out.push(s.text), now: () => t, autoFlush: false, dropRepeats: true });
+  const say = (key, text) => {
+    seg.observe(key, "A", text);
+    t += 1500;
+    seg.flushIdle();
+  };
+  // Each refresh is a new element that re-shows what came before.
+  say("n1", "Morning, Peter, how are you doing?");
+  say("n2", "Morning, Peter, how are you doing? Oh, I see you're on mute.");
+  say("n3", "I'm doing great. How are you?");
+  say("n4", "Oh, I see you're on mute. Doing well Yes, sir.");
+  say("n5", "Morning, Peter, how are you doing?");
+  assert.deepEqual(out, ["Morning, Peter, how are you doing?", "Oh, I see you're on mute.", "I'm doing great. How are you?", "Doing well Yes, sir."]);
+});
+
+test("without rolling captions, a repeated sentence is kept", () => {
+  const out = [];
+  let t = 0;
+  const seg = new CN.Segmenter({ startedAt: 0, silenceMs: 1000, onSegment: (s) => out.push(s.text), now: () => t, autoFlush: false });
+  for (const [k, text] of [["a", "Thank you so much for joining today."], ["b", "Thank you so much, see you next week."]]) {
+    seg.observe(k, "A", text);
+    t += 1500;
+    seg.flushIdle();
+  }
+  assert.deepEqual(out, ["Thank you so much for joining today.", "Thank you so much, see you next week."]);
+});

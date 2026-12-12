@@ -152,6 +152,50 @@
     });
   }
 
+
+  // ------------------------------------------------------------------ repeats
+  // Zoom's captions roll: each refresh re-shows the last sentence or two before
+  // adding new words, and its caption rows are often redrawn as new elements,
+  // so the same words arrive again under a new key. Compare each finished line
+  // with the words written down in the last minute or so and keep only what's
+  // new. Only recent speech counts, so a phrase genuinely repeated later stays.
+  const RECENT_WORDS = 150;
+  const splitWords = (t) =>
+    String(t || "")
+      .replace(/([\p{Ll}][.?!…])(?=\p{Lu})/gu, "$1 ")
+      .split(/\s+/)
+      .filter(Boolean);
+  const repeatKey = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+
+  function stripOnce(recent, words) {
+    const rk = recent.map(repeatKey);
+    const wk = words.map(repeatKey);
+    let best = 0;
+    let bestEnd = -1;
+    for (let i = 0; i < rk.length; i++) {
+      let k = 0;
+      while (i + k < rk.length && k < wk.length && rk[i + k] === wk[k]) k++;
+      if (k > 0 && k >= best) {
+        best = k;
+        bestEnd = i + k;
+      }
+    }
+    if (best > 0 && best === wk.length) return [];
+    const justSaid = bestEnd >= rk.length - 40;
+    return best >= 3 || (best >= 2 && justSaid) ? words.slice(best) : words;
+  }
+
+  /** The words of `text` not already in `recent` (an array of recent words). */
+  function dropRepeats(recent, text) {
+    let words = splitWords(text);
+    for (let guard = 0; guard < 8 && words.length; guard++) {
+      const rest = stripOnce(recent, words);
+      if (rest === words) break;
+      words = rest;
+    }
+    return words.join(" ");
+  }
+
   class Segmenter {
     /**
      * @param {object} opts
@@ -163,7 +207,9 @@
      *   same as they did live
      * @param {boolean} opts.autoFlush  run the idle timer (off for replay)
      */
-    constructor({ startedAt, silenceMs = 2500, onSegment, now = Date.now, autoFlush = true }) {
+    constructor({ startedAt, silenceMs = 2500, onSegment, now = Date.now, autoFlush = true, dropRepeats = false }) {
+      this.dropRepeats = dropRepeats; // for platforms whose captions roll (Zoom)
+      this.recentWords = [];
       this.startedAt = startedAt;
       this.silenceMs = silenceMs;
       this.onSegment = onSegment;
@@ -246,7 +292,12 @@
 
       this.remember(nodeKey, state.text);
       // Only the growth since this node's last segment is new.
-      const text = CN.normalize(newPart(state));
+      let text = CN.normalize(newPart(state));
+      if (this.dropRepeats) {
+        text = CN.normalize(dropRepeats(this.recentWords, text));
+        this.recentWords.push(...splitWords(text));
+        if (this.recentWords.length > RECENT_WORDS) this.recentWords.splice(0, this.recentWords.length - RECENT_WORDS);
+      }
       if (text.length < 2) return;
 
       // Platforms occasionally re-render a whole caption block after it was
@@ -316,4 +367,5 @@
   CN.Segmenter = Segmenter;
   CN._mergeRolling = mergeRolling; // exported for the unit test
   CN._splitUtterance = splitUtterance;
+  CN._dropRepeats = dropRepeats;
 })();

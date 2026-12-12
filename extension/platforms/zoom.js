@@ -52,6 +52,37 @@
   ];
   const activeSpeaker = () => CN.normalize(CN.pick(ACTIVE_SPEAKER)?.textContent) || "";
 
+  // Each caption line carries the speaker's picture: the same image as that
+  // person's video tile. Match it to the tile and use the name under it. This
+  // names you correctly too: Zoom never puts you in the main video for
+  // yourself, so the main video alone would credit your words to someone else.
+  function nameForPicture(src) {
+    if (!src) return "";
+    for (const img of document.querySelectorAll("img.video-avatar__avatar-img, [class*='avatar'] img")) {
+      if (img.src !== src || img.closest("#live-transcription-subtitle")) continue;
+      let p = img;
+      for (let i = 0; i < 6 && p; i++) {
+        p = p.parentElement;
+        const name = CN.normalize(p?.querySelector("[class*='avatar-footer'], [class*='display-name']")?.textContent);
+        if (name) return name;
+      }
+    }
+    return "";
+  }
+
+  function speakerFor(item) {
+    const row = item.closest("#live-transcription-subtitle") ? item : item.parentElement;
+    let img = item.previousElementSibling;
+    while (img && img.tagName !== "IMG") img = img.previousElementSibling;
+    img = img || row?.querySelector("img");
+    const named = nameForPicture(img?.src);
+    if (named) return named;
+    // A picture that isn't the main video's person: don't guess a name.
+    const mainImg = CN.pick([".speaker-active-container__video-frame img.video-avatar__avatar-img"]);
+    if (img?.src && mainImg?.src && img.src !== mainImg.src) return "";
+    return activeSpeaker();
+  }
+
   // The web client at app.zoom.us runs the meeting inside <iframe id="webclient">
   // (same origin). The frame inside does the capturing and shows the panel;
   // the page around it stands back.
@@ -67,6 +98,8 @@
   const adapter = {
     id: "zoom",
     label: "Zoom",
+    // Zoom re-shows recent words with each caption refresh: drop the repeats.
+    rollingCaptions: true,
 
     selectors: {
       captionRoot: [...PANEL_ROOT, ...SUBTITLE_ROOT],
@@ -183,7 +216,7 @@
         const out = [];
         for (const item of items) {
           if (!item.dataset.cnKey) item.dataset.cnKey = CN.uuid();
-          const speaker = CN.normalize(CN.pick(NAME, item)?.textContent) || activeSpeaker() || "Unknown speaker";
+          const speaker = CN.normalize(CN.pick(NAME, item)?.textContent) || speakerFor(item) || "Unknown speaker";
           let via = "selector";
           let text = CN.normalize(CN.pick(BODY, item)?.textContent);
           if (!text) {
