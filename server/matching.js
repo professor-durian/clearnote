@@ -218,6 +218,8 @@ export function emailFitsName(email, name) {
 }
 
 export function reconcileParticipants(speakers, attendees, { mine = [] } = {}) {
+  // Some invites carry the address itself as the name ("'peter@x.com'"): that's no name.
+  attendees = attendees.map((a) => (/@/.test(a.name || "") ? { ...a, name: null } : a));
   const used = new Set();
   const spoke = [];
 

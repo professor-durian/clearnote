@@ -80,7 +80,7 @@ export function resolvePerson(name, email) {
   // once a call shows it.
   if (p && e && name && /\s/.test(String(name).trim())) {
     const local = e.split("@")[0];
-    if (!p.name || p.name === e || p.name === local) {
+    if (!p.name || p.name === e || p.name === local || /@/.test(p.name)) {
       db.prepare(`UPDATE people SET name = ? WHERE id = ?`).run(String(name).trim(), p.id);
       p.name = String(name).trim();
     }

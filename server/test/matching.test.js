@@ -273,3 +273,9 @@ test("pairing by elimination never uses one of your own addresses", async () => 
   const r = reconcileParticipants(["Dana"], [{ email: "me.personal@example.com", name: null }], { mine: ["me.personal@example.com"] });
   assert.equal(r.spoke[0].email, null);
 });
+
+test("an invite whose name is just the email address still matches the speaker", async () => {
+  const { reconcileParticipants } = await import("../matching.js");
+  const r = reconcileParticipants(["Peter Briden"], [{ email: "peter@bridenconsulting.com", name: "'peter@bridenconsulting.com'" }]);
+  assert.equal(r.spoke[0].email, "peter@bridenconsulting.com");
+});
