@@ -240,8 +240,15 @@
     // the people watching don't see it. Checked from the call's own controls
     // ("Stop presenting", "Stop share"), since the call shares from the page.
     _watchScreenShare() {
+      // Only a control you can see counts: Zoom keeps a hidden "Stop Share"
+      // button on the page even when nothing is being shared.
+      const re = /\b(stop (presenting|sharing|share)|you are presenting|you're presenting)\b/i;
       const sharing = () =>
-        !!CN.buttonByLabel?.(/\b(stop (presenting|sharing|share)|you are presenting|you're presenting)\b/i);
+        [...document.querySelectorAll('button,[role="button"]')].some((n) => {
+          if (!re.test(`${n.getAttribute("aria-label") || ""} ${n.getAttribute("data-tooltip") || ""} ${n.textContent || ""}`)) return false;
+          const r = n.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden";
+        });
       this._shareTimer = setInterval(() => this.host.classList.toggle("cn-sharing", sharing()), 1000);
     }
 
