@@ -333,6 +333,41 @@ const handlers = {
     return { ok: true };
   },
 
+  // ---- recording started from the panel in the call page (see lib/pagerecorder.js)
+  async pageAudioChunk({ sessionId, track, seq, offsetMs, data }) {
+    const { serverUrl, token } = await settings();
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const res = await fetch(
+      `${serverUrl.replace(/\/$/, "")}/api/sessions/${encodeURIComponent(sessionId)}/audio/${track}/chunk?seq=${seq}&offsetMs=${offsetMs}`,
+      { method: "POST", headers: { "content-type": "application/octet-stream", "x-clearnote-token": token || "" }, body: bytes },
+    ).catch(() => null);
+    return { ok: !!res?.ok };
+  },
+
+  async pageAudioFinish({ sessionId, track, endMs, reason }) {
+    const s = await settings();
+    await fetch(`${s.serverUrl.replace(/\/$/, "")}/api/sessions/${encodeURIComponent(sessionId)}/audio/${track}/finish`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-clearnote-token": s.token || "" },
+      body: JSON.stringify({ endMs, myName: s.displayName || "", reason }),
+    }).catch(() => null);
+    return { ok: true };
+  },
+
+  async pageRecording({ on, mic, sessionId, startedAt }, sender) {
+    const tabId = sender.tab?.id;
+    if (on) {
+      await chrome.storage.session.set({ [REC_KEY]: { tabId, sessionId, mic, at: Date.now(), startedAt, page: true, tracks: mic ? ["tab", "mic"] : ["tab"] } });
+      remoteLog(`audio recording started from the call page (mic: ${mic ? "yes" : "no"})`);
+    } else {
+      const rec = await recording();
+      if (rec?.page && rec.tabId === tabId) await chrome.storage.session.remove(REC_KEY);
+      remoteLog("audio recording from the call page stopped");
+    }
+    await badge();
+    return { ok: true };
+  },
+
   async recordingStopped({ reason } = {}) {
     remoteLog(`audio recording stopped (${reason || "stopped"})`);
     const rec = await recording();
@@ -500,6 +535,19 @@ async function startRecordingInner(tabId, streamId) {
 async function stopRecording(reason) {
   const rec = await recording();
   if (!rec) return;
+  if (rec.page) {
+    // Started from the call page: the page holds the recorder. If the tab is
+    // gone, close the tracks here so the audio still gets processed.
+    const stopped = await chrome.tabs.sendMessage(rec.tabId, { type: "pageStopAudio", reason }).catch(() => null);
+    if (!stopped?.ok) {
+      for (const track of rec.tracks || ["tab"]) {
+        await handlers.pageAudioFinish({ sessionId: rec.sessionId, track, endMs: Date.now() - (rec.startedAt || rec.at), reason });
+      }
+    }
+    await chrome.storage.session.remove(REC_KEY);
+    await badge();
+    return;
+  }
   const { [SESSIONS_KEY]: sessions = {} } = await chrome.storage.session.get(SESSIONS_KEY);
   const audioOnly = sessions[rec.tabId]?.audioOnly ? sessions[rec.tabId] : null;
   const ctx = await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] });

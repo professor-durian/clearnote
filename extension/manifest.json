@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "ClearNote — botless meeting notes",
+  "name": "ClearNote \u2014 botless meeting notes",
   "version": "0.1.0",
   "description": "Captures Google Meet, Zoom and Teams transcripts from the platform's own captions. No bot joins your call.",
   "permissions": [
@@ -52,6 +52,7 @@
         "platforms/meet.js",
         "platforms/zoom.js",
         "platforms/teams.js",
+        "lib/pagerecorder.js",
         "ui/sidebar.js",
         "content.js"
       ],

@@ -71,8 +71,49 @@
     return true;
   }
 
+  // ------------------------------------------------------------ audio from the page
+  const pageRecorder = new CN.PageRecorder();
+  let recordMic = true;
+  let audioOfferedDefault = false;
+
+  async function startPageAudio() {
+    // A capture to attach the audio to: the captions' session, or a new one.
+    if (!session) {
+      const startedAt = Date.now();
+      const created = await send("startSession", {
+        meetingKey: adapter.meetingKey(),
+        platform: adapter.id,
+        platformLabel: adapter.label,
+        title: adapter.meetingTitle(),
+        url: location.href,
+        startedAt,
+      });
+      if (!created.sessionId) return paint({ note: "ClearNote's server isn't reachable, so audio can't be recorded." });
+      session = { id: created.sessionId, startedAt };
+    }
+    const r = await pageRecorder.start({
+      sessionId: session.id,
+      startedAt: session.startedAt,
+      withMic: recordMic,
+      onEnded: () => {
+        send("pageRecording", { on: false });
+        paint({ recordingAudio: false, audioOffered: true, note: "" });
+      },
+    });
+    if (!r.ok) return paint({ note: r.error === "cancelled" ? "" : r.error });
+    await send("pageRecording", { on: true, mic: r.mic, sessionId: session.id, startedAt: session.startedAt });
+    paint({ recordingAudio: true, note: "" });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+    if (msg?.type !== "pageStopAudio" || !pageRecorder.recording) return false;
+    pageRecorder.stop(msg.reason || "stopped").then(() => respond({ ok: true }));
+    return true;
+  });
+
   function paint(patch = {}) {
     if (!sidebar) return;
+    if (sidebar.state.audioOffered === undefined && !("audioOffered" in patch)) patch = { audioOffered: audioOfferedDefault, ...patch };
     const tail = finalized.slice(-40).concat(segmenter ? segmenter.pending() : []);
     sidebar.update({
       segments: tail,
@@ -162,6 +203,7 @@
 
   async function boot() {
     const settings = await send("getSettings");
+    recordMic = settings.recordMic !== false;
     CN.debug = !!settings.debug;
     myName = CN.normalize(settings.displayName);
     wantHide = !!settings.hideCaptions;
@@ -185,6 +227,8 @@
       panel: settings.panelMode || "compact",
     };
     ruleName = decision?.rule?.name || "";
+    // Your rules decide whether "record audio" is offered on the panel.
+    audioOfferedDefault = (actions.audio || "click") !== "off";
     CN.log(`rule: ${ruleName || "(none)"} → captions ${actions.captions}, panel ${actions.panel}`);
 
     // "full" panel, "compact" pill, or "hidden" (nothing on the page; the
@@ -200,6 +244,7 @@
           paused = !paused;
           paint({ status: paused ? "paused" : "capturing", statusText: paused ? "Paused" : "Capturing" });
         },
+        onAudio: (on) => (on ? startPageAudio() : pageRecorder.stop("stopped")),
         onDiagnose: () => {
           const r = diag.show();
           paint({ note: r.verdict });

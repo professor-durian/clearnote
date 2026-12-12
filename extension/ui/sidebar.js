@@ -67,10 +67,14 @@
     .collapsed { padding: 8px 10px; display: flex; align-items: center; gap: 8px;
       background: #11161d; border: 1px solid #2a3340; border-radius: 999px; cursor: pointer; }
     .collapsed .title { font-size: 12px; }
+    /* Plain text, no colour or icon: obvious to you, unremarkable to anyone watching. */
+    .quiet { all: unset; cursor: pointer; font-size: 11.5px; color: #8b98a8; text-decoration: underline; text-underline-offset: 2px; }
+    .quiet:hover { color: #e6edf3; }
   `;
 
   class Sidebar {
-    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, collapsed = false }) {
+    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, collapsed = false }) {
+      this.onAudio = onAudio; // start or stop recording audio from the page
       this.dashboardUrl = dashboardUrl;
       this.onToggleCapture = onToggleCapture;
       this.debug = debug;
@@ -111,11 +115,18 @@
       if (this.collapsed) {
         this.body.innerHTML = `<div class="collapsed"><span class="mark"></span>
           <span class="title">ClearNote</span>
-          <span class="state ${s.status === "error" ? "warn" : ""}">${esc(this._short(s))}</span></div>`;
+          <span class="state ${s.status === "error" ? "warn" : ""}">${esc(this._short(s))}</span>
+          ${s.audioOffered && !s.recordingAudio ? `<button class="quiet" data-act="audio">record audio</button>` : ""}</div>`;
         this.body.querySelector(".collapsed").onclick = () => {
           this.collapsed = false;
           this.render();
         };
+        const audio = this.body.querySelector('[data-act="audio"]');
+        if (audio)
+          audio.onclick = (e) => {
+            e.stopPropagation();
+            this.onAudio?.(true);
+          };
         return;
       }
 
@@ -150,6 +161,7 @@
           ${s.note ? `<div class="note">${esc(s.note)}</div>` : ""}
           <div class="foot">
             <button class="btn" data-act="toggle">${s.status === "capturing" ? "Pause" : "Resume"}</button>
+            ${s.audioOffered || s.recordingAudio ? `<button class="btn" data-act="audio">${s.recordingAudio ? "Stop audio" : "Record audio"}</button>` : ""}
             <a class="btn primary" href="${esc(this.dashboardUrl)}" target="_blank" rel="noreferrer">Dashboard</a>
           </div>
           ${
@@ -169,6 +181,8 @@
         this.render();
       };
       this.body.querySelector('[data-act="toggle"]').onclick = () => this.onToggleCapture?.();
+      const audioBtn = this.body.querySelector('[data-act="audio"]');
+      if (audioBtn) audioBtn.onclick = () => this.onAudio?.(!s.recordingAudio);
 
       const diagnose = this.body.querySelector('[data-act="diagnose"]');
       if (diagnose) diagnose.onclick = () => this.onDiagnose?.();
@@ -186,7 +200,7 @@
 
     /** One or two words for the small pill. */
     _short(s) {
-      if (s.recordingAudio) return "recording audio";
+      if (s.recordingAudio) return "audio on";
       if (s.status === "capturing") return "captions on";
       if (s.status === "paused") return "paused";
       if (s.status === "error") return "needs attention";
@@ -222,26 +236,17 @@
       window.addEventListener("mouseup", up);
     }
 
+    // While you share your screen in the call, the panel hides completely so
+    // the people watching don't see it. Checked from the call's own controls
+    // ("Stop presenting", "Stop share"), since the call shares from the page.
     _watchScreenShare() {
-      const host = this.host;
-      const orig = navigator.mediaDevices?.getDisplayMedia;
-      if (!orig) return;
-      navigator.mediaDevices.getDisplayMedia = function (...args) {
-        return orig.apply(this, args).then((stream) => {
-          host.classList.add("cn-sharing");
-          const onEnd = () => host.classList.remove("cn-sharing");
-          for (const track of stream.getTracks()) {
-            track.addEventListener("ended", onEnd);
-          }
-          stream.addEventListener("removetrack", () => {
-            if (stream.getTracks().length === 0) onEnd();
-          });
-          return stream;
-        });
-      };
+      const sharing = () =>
+        !!CN.buttonByLabel?.(/\b(stop (presenting|sharing|share)|you are presenting|you're presenting)\b/i);
+      this._shareTimer = setInterval(() => this.host.classList.toggle("cn-sharing", sharing()), 1000);
     }
 
     destroy() {
+      clearInterval(this._shareTimer);
       this.host.remove();
     }
   }
