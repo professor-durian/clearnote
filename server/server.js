@@ -216,16 +216,14 @@ app.use((req, res, next) => {
 });
 
 app.post(
-  "/api/meetings/:id/summary/swap",
+  "/api/meetings/:id/summary/version",
   wrap(async (req, res) => {
-    // Switch between the current summary and the one it replaced.
-    const m = db.prepare(`SELECT summary_json, previous_summary_json FROM meetings WHERE id = ?`).get(req.params.id);
-    if (!m?.previous_summary_json) return res.status(404).json({ error: "no earlier summary" });
-    db.prepare(`UPDATE meetings SET summary_json = ?, previous_summary_json = ? WHERE id = ?`).run(
-      m.previous_summary_json,
-      m.summary_json,
-      req.params.id,
-    );
+    // Use one of the meeting's earlier summaries again.
+    const m = db.prepare(`SELECT summary_versions_json FROM meetings WHERE id = ?`).get(req.params.id);
+    const list = m?.summary_versions_json ? JSON.parse(m.summary_versions_json) : [];
+    const v = list[Number(req.body?.index)];
+    if (!v) return res.status(404).json({ error: "no such version" });
+    db.prepare(`UPDATE meetings SET summary_json = ? WHERE id = ?`).run(JSON.stringify(v.summary), req.params.id);
     scheduleSave(req.params.id, 1000);
     res.json({ ok: true });
   }),
@@ -648,7 +646,7 @@ async function summarizeOnly(meetingId, template) {
   const context = { event, attendees: event?.attendees || [] };
   try {
     const analysis = await analyzeMeeting(meeting, segments, template, context);
-    saveAnalysis(meetingId, analysis);
+    saveAnalysis(meetingId, { ...analysis, source: meeting.merged_json ? "enhanced" : "captions" });
     console.log(
       `[clearnote] summarized "${meeting.title}": ${analysis.actionItems.length} action items, ` +
         `${analysis.usage?.input_tokens ?? "?"} in / ${analysis.usage?.output_tokens ?? "?"} out`,

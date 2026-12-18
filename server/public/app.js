@@ -136,9 +136,6 @@ async function runAction(action, m) {
       const s = r.summary || {};
       if (s.tldr || s.headline) notify("Summary updated.", "success");
       else notify(s.error || s.notice || "No summary was written.", s.error ? "danger" : "warning");
-    } else if (action === "swap-summary") {
-      await api(`/meetings/${m.id}/summary/swap`, { method: "POST", body: "{}" });
-      notify("Switched summaries. Click again to switch back.", "success");
     } else if (action === "save") {
       const r = await api(`/meetings/${m.id}/save`, { method: "POST", body: "{}" });
       if (r.error) notify(`Not saved: ${r.error}`, "danger");
@@ -391,7 +388,6 @@ async function renderMeeting(id, tabName = "notes") {
           </sl-menu>
         </sl-dropdown>
         <sl-button data-act="summary"><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>
-        ${m.previousSummary ? `<sl-button data-act="swap-summary"><sl-icon slot="prefix" name="arrow-left-right"></sl-icon>Use the earlier summary</sl-button>` : ""}
         <sl-button data-act="save"><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive again</sl-button>
         ${m.linked ? `<sl-button href="${esc(m.linked.url)}" target="_blank" rel="noreferrer"><sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>Open in ${esc(m.linked.name || new URL(m.linked.url).hostname)}</sl-button>` : ""}
         <sl-dropdown placement="bottom-end" hoist id="more">
@@ -439,8 +435,23 @@ function notesPanel(m) {
   return `<div class="cols">
     <div class="main stack">
       <section class="panel">
-        <h2>Summary</h2>
-        ${m.previousSummary ? `<p class="muted small" style="margin:-4px 0 8px">An earlier version of this summary is kept. <a href="#" data-act="swap-summary">Switch to it</a> (you can switch back).</p>` : ""}
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h2 style="margin:0">Summary</h2>
+          ${
+            (m.summaryVersions || []).length > 1
+              ? `<sl-select id="sumver" size="small" hoist style="min-width:300px" value="${(m.summaryVersions.find((v) => v.current) || {}).index ?? ""}">
+                  ${[...m.summaryVersions]
+                    .reverse()
+                    .map(
+                      (v) => `<sl-option value="${v.index}">${esc(
+                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · from ${v.source === "enhanced" ? "Enhanced transcript" : "captions"}`,
+                      )}</sl-option>`,
+                    )
+                    .join("")}
+                </sl-select>`
+              : ""
+          }
+        </div>
         ${
           hasSummary
             ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>`
@@ -636,6 +647,11 @@ function wireMeeting(m) {
       b.loading = false;
     });
   }
+  document.getElementById("sumver")?.addEventListener("sl-change", async (e) => {
+    await api(`/meetings/${m.id}/summary/version`, { method: "POST", body: JSON.stringify({ index: Number(e.target.value) }) });
+    notify("Summary version changed.", "success");
+    renderMeeting(m.id, "notes");
+  });
   document.getElementById("copymenu").addEventListener("sl-select", (e) => copyFrom(m, e.detail.item.value).catch((err) => notify(err.message, "danger")));
   document.getElementById("more").addEventListener("sl-select", async (e) => {
     const v = e.detail.item.value;

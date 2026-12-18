@@ -151,7 +151,30 @@ function addColumn(table, column, definition) {
   }
 }
 addColumn("meetings", "calendar_event_id", "TEXT");
-addColumn("meetings", "previous_summary_json", "TEXT"); // kept when a summary is rewritten
+addColumn("meetings", "previous_summary_json", "TEXT"); // older single "earlier summary" (folded into versions)
+// Every summary written for a meeting: [{at, source, summary}], oldest first.
+addColumn("meetings", "summary_versions_json", "TEXT");
+// Meetings summarised before versions existed: start their list from what's there.
+for (const m of db
+  .prepare(`SELECT id, summary_json, previous_summary_json, processed_at,
+              ${db.prepare(`PRAGMA table_info(meetings)`).all().some((c) => c.name === "merged_json") ? "merged_json IS NOT NULL" : "0"} AS enhanced FROM meetings
+            WHERE summary_versions_json IS NULL AND summary_json IS NOT NULL`)
+  .all()) {
+  const ok = (j) => {
+    try {
+      const s = JSON.parse(j);
+      return s && (s.tldr || s.headline) ? s : null;
+    } catch {
+      return null;
+    }
+  };
+  const list = [];
+  const prev = m.previous_summary_json && ok(m.previous_summary_json);
+  if (prev) list.push({ at: null, source: "captions", summary: prev });
+  const cur = ok(m.summary_json);
+  if (cur) list.push({ at: m.processed_at || null, source: prev && m.enhanced ? "enhanced" : "captions", summary: cur });
+  if (list.length) db.prepare(`UPDATE meetings SET summary_versions_json = ? WHERE id = ?`).run(JSON.stringify(list), m.id);
+}
 addColumn("calendar_events", "recurring_event_id", "TEXT"); // the series a repeating event belongs to
 addColumn("meetings", "match_confidence", "TEXT");
 addColumn("meetings", "matched_by", "TEXT");
@@ -318,6 +341,13 @@ export function getSegments(meetingId) {
   return db.prepare(`SELECT * FROM segments WHERE meeting_id = ? ORDER BY start_ms, seq`).all(meetingId);
 }
 
+/** The summary versions, oldest first, each marked if it's the one in use. */
+function summaryVersions(m) {
+  const list = m.summary_versions_json ? JSON.parse(m.summary_versions_json) : [];
+  const now = m.summary_json;
+  return list.map((v, i) => ({ index: i, at: v.at, source: v.source, current: JSON.stringify(v.summary) === now }));
+}
+
 export function getMeeting(meetingId) {
   const m = db.prepare(`SELECT * FROM meetings WHERE id = ?`).get(meetingId);
   if (!m) return null;
@@ -336,7 +366,7 @@ export function getMeeting(meetingId) {
   return {
     ...m,
     summary: m.summary_json ? JSON.parse(m.summary_json) : null,
-    previousSummary: m.previous_summary_json ? JSON.parse(m.previous_summary_json) : null,
+    summaryVersions: summaryVersions(m),
     calendarEvent: event,
     spoke,
     // Invited but never heard from — the thing a transcript alone cannot tell you.
@@ -383,8 +413,8 @@ export function listMeetings({ limit = 60, tag, q } = {}) {
     ...m,
     summary: m.summary_json ? JSON.parse(m.summary_json) : null,
     summary_json: undefined,
-    previousSummary: m.previous_summary_json ? JSON.parse(m.previous_summary_json) : null,
     previous_summary_json: undefined,
+    summary_versions_json: undefined,
     segmentCount: db
       .prepare(`SELECT COUNT(*) n FROM segments WHERE meeting_id = ?`)
       .get(m.id).n,
@@ -428,13 +458,12 @@ export function searchSegments(q, limit = 80) {
 }
 
 export const saveAnalysis = db.transaction((meetingId, analysis) => {
-  // Keep the summary being replaced, so it can be switched back to.
-  const old = db.prepare(`SELECT summary_json FROM meetings WHERE id = ?`).get(meetingId)?.summary_json;
-  try {
-    const s = old && JSON.parse(old);
-    if (s && (s.tldr || s.headline)) db.prepare(`UPDATE meetings SET previous_summary_json = ? WHERE id = ?`).run(old, meetingId);
-  } catch {
-    /* not a summary worth keeping */
+  // Every summary is kept as a version, so an earlier one can be picked again.
+  if (analysis.summary && (analysis.summary.tldr || analysis.summary.headline)) {
+    const cur = db.prepare(`SELECT summary_versions_json FROM meetings WHERE id = ?`).get(meetingId)?.summary_versions_json;
+    const list = cur ? JSON.parse(cur) : [];
+    list.push({ at: Date.now(), source: analysis.source || "captions", summary: analysis.summary });
+    db.prepare(`UPDATE meetings SET summary_versions_json = ? WHERE id = ?`).run(JSON.stringify(list.slice(-20)), meetingId);
   }
   db.prepare(
     `UPDATE meetings SET summary_json = ?, status = 'ready', processed_at = ? WHERE id = ?`,
