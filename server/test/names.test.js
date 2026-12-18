@@ -26,3 +26,8 @@ test("the transcriber is told the names to expect", () => {
   assert.equal(transcriberPrompt(names), "Meeting with Lliam Holmes, Kathy Briden, Jim Egelston, Jennifer Holmes.");
   assert.equal(transcriberPrompt([]), "");
 });
+
+test("names written in lowercase get their capital", () => {
+  assert.equal(fixNames("morning kathy how are you", names), "morning Kathy how are you");
+  assert.equal(fixNames("thanks Liam", names), "thanks Lliam");
+});

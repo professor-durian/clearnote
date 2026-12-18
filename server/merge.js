@@ -204,6 +204,109 @@ export function toLines(items) {
   return out;
 }
 
+/**
+ * Give each audio word the speaker of the caption word it lines up with.
+ * Matching words (same word, close in time once the caption lag is allowed
+ * for) are chained in order with a longest-increasing-subsequence pass; words
+ * between two anchors go to the earlier speaker until the later speaker's
+ * caption line starts. Returns phrases split at speaker changes, pauses and
+ * sentence ends, or null when too few words line up to trust it.
+ */
+export function alignSpeakers(words, captions, lagMs, bandMs = 20000) {
+  const cap = [];
+  for (const c of captions) {
+    const toks = tokens(c.text);
+    const span = Math.max(1, c.endMs - c.startMs);
+    toks.forEach((t, k) => cap.push({ t, ms: c.startMs + (span * k) / Math.max(1, toks.length), speaker: c.speaker, lineStart: c.startMs }));
+  }
+  const aud = words.filter((w) => w && String(w.text).trim()).map((w) => ({ w, t: norm(w.text) }));
+  if (!cap.length || !aud.length) return null;
+
+  // Candidate pairs within the time band, by word.
+  const byTok = new Map();
+  cap.forEach((c, j) => {
+    if (!c.t) return;
+    if (!byTok.has(c.t)) byTok.set(c.t, []);
+    byTok.get(c.t).push(j);
+  });
+  const pairs = [];
+  aud.forEach((a, i) => {
+    const js = byTok.get(a.t);
+    if (!js || !a.t) return;
+    const at = a.w.startMs + lagMs;
+    const cand = js.filter((j) => Math.abs(cap[j].ms - at) <= bandMs);
+    for (let k = cand.length - 1; k >= 0; k--) pairs.push([i, cand[k]]); // j descending within i
+  });
+  // Longest chain increasing in both i and j (patience sorting on j).
+  const tails = [];
+  const tailIdx = [];
+  const prev = new Array(pairs.length).fill(-1);
+  pairs.forEach(([, j], p) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < j) lo = mid + 1;
+      else hi = mid;
+    }
+    tails[lo] = j;
+    tailIdx[lo] = p;
+    prev[p] = lo > 0 ? tailIdx[lo - 1] : -1;
+  });
+  const anchors = [];
+  for (let p = tailIdx[tails.length - 1]; p !== undefined && p >= 0; p = prev[p]) anchors.push(pairs[p]);
+  anchors.reverse();
+  if (anchors.length < aud.length * 0.2) return null;
+
+  // Speaker for every audio word.
+  const spk = new Array(aud.length).fill(null);
+  for (const [i, j] of anchors) spk[i] = cap[j].speaker;
+  let k = 0;
+  for (let i = 0; i < aud.length; i++) {
+    while (k < anchors.length && anchors[k][0] < i) k++;
+    if (spk[i]) continue;
+    const before = k > 0 ? cap[anchors[k - 1][1]] : null;
+    const after = k < anchors.length ? cap[anchors[k][1]] : null;
+    if (!before) spk[i] = after.speaker;
+    else if (!after || before.speaker === after.speaker) spk[i] = before.speaker;
+    else spk[i] = aud[i].w.startMs + lagMs >= after.lineStart ? after.speaker : before.speaker;
+  }
+
+  // Caption timing is approximate, so a change of speaker found mid-sentence
+  // moves to the nearest sentence end within a few words: people hand over
+  // at the end of a sentence, not in the middle of one.
+  const ends = (i) => i >= 0 && i < aud.length && /[.?!]["')\]]*$/.test(String(aud[i].w.text).trim());
+  for (let i = 1; i < aud.length; i++) {
+    if (spk[i] === spk[i - 1] || ends(i - 1)) continue;
+    let best = null;
+    for (let d = 1; d <= 6 && best === null; d++) {
+      if (ends(i - 1 - d)) best = i - d; // earlier: next speaker starts sooner
+      else if (ends(i - 1 + d)) best = i + d; // later: current speaker keeps going
+    }
+    if (best === null) continue;
+    const from = spk[i - 1];
+    const to = spk[i];
+    if (best < i) for (let k = best; k < i; k++) spk[k] = to;
+    else for (let k = i; k < best && spk[k] === to; k++) spk[k] = from;
+  }
+
+  // Phrases: split at speaker changes, pauses and sentence ends.
+  const out = [];
+  let cur = null;
+  let ended = false;
+  aud.forEach(({ w }, i) => {
+    if (!cur || cur.speaker !== spk[i] || ended || w.startMs - cur.endMs > PHRASE_GAP_MS) {
+      cur = { speaker: spk[i], words: [], startMs: w.startMs, endMs: w.endMs, inferred: false };
+      out.push(cur);
+    }
+    cur.words.push(w);
+    cur.endMs = Math.max(cur.endMs, w.endMs);
+    ended = /[.?!]["')\]]*$/.test(String(w.text).trim());
+  });
+  for (const p of out) p.text = joinWords(p.words.map((w) => w.text));
+  return out;
+}
+
 function median(xs) {
   const s = [...xs].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
@@ -233,7 +336,10 @@ export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, aud
   const selfName = myName || captions.find((c) => isSelf(c.speaker, myName))?.speaker || "You";
 
   const tabPh = splitLong(phrases(tabWords || []));
-  const { phrases: tabOut, lagMs } = attributeTab(tabPh, others);
+  const { phrases: phraseOut, lagMs } = attributeTab(tabPh, others);
+  // Word-by-word alignment with the captions puts speaker changes where they
+  // happen; the phrase matching is the fallback when too little lines up.
+  const tabOut = alignSpeakers(tabWords || [], others, lagMs) || phraseOut;
   const items = tabOut.map((p) => ({ ...p, source: "audio" }));
 
   if (micWords?.length) {

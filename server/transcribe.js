@@ -72,6 +72,9 @@ export async function transcribeFile(file, { prompt = "" } = {}) {
         // Keep 0.3 s either side of speech. The default (0.03 s) clipped the
         // start of a first word after a silence: "Testing" became "Podcasting".
         "--vad-speech-pad-ms", "300",
+        // Don't carry earlier text forward as context: on long calls it drifts
+        // into lowercase with no punctuation and never recovers.
+        "-mc", "0",
         // The call's names, so they're spelled right ("Lliam", not "Liam").
         ...(prompt ? ["--prompt", prompt] : [])],
       { maxBuffer: 1 << 26, timeout: 2 * 60 * 60 * 1000 },

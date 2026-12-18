@@ -59,7 +59,8 @@ export function fixNames(text, names) {
   if (!parts.size) return text;
   return String(text).replace(/\p{L}[\p{L}'’]*/gu, (word) => {
     const low = word.toLowerCase();
-    if (parts.has(low)) return word[0] === word[0].toUpperCase() ? parts.get(low) : word; // already right
+    // A name written in lowercase ("peter") gets its capital, unless it's also an everyday word.
+    if (parts.has(low)) return COMMON.has(low) && word[0] !== word[0].toUpperCase() ? word : parts.get(low);
     // Only capitalised words, as names are written: "homes" never becomes "Holmes".
     if (word.length < 4 || COMMON.has(low) || word[0] !== word[0].toUpperCase()) return word;
     for (const [k, right] of parts) {
