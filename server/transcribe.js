@@ -59,7 +59,7 @@ export function parseWhisperJson(json) {
 }
 
 /** Transcribe one recorded file (webm/opus). Returns timed words. */
-export async function transcribeFile(file) {
+export async function transcribeFile(file, { prompt = "" } = {}) {
   const base = file.replace(/\.[^.]+$/, "");
   const wav = `${base}.16k.wav`;
   try {
@@ -71,7 +71,9 @@ export async function transcribeFile(file) {
       ["-m", MODEL, "-f", wav, "-l", LANGUAGE, "-ml", "1", "-sow", "-oj", "-of", base, "-np", "--vad", "-vm", VAD_MODEL,
         // Keep 0.3 s either side of speech. The default (0.03 s) clipped the
         // start of a first word after a silence: "Testing" became "Podcasting".
-        "--vad-speech-pad-ms", "300"],
+        "--vad-speech-pad-ms", "300",
+        // The call's names, so they're spelled right ("Lliam", not "Liam").
+        ...(prompt ? ["--prompt", prompt] : [])],
       { maxBuffer: 1 << 26, timeout: 2 * 60 * 60 * 1000 },
     );
     return parseWhisperJson(JSON.parse(readFileSync(`${base}.json`, "utf8")));

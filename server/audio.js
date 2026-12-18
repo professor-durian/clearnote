@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { db, resolveMeetingId, getSegments } from "./db.js";
 import { merge } from "./merge.js";
 import { transcribeFile, transcriptionStatus } from "./transcribe.js";
+import { namesForMeeting, transcriberPrompt, fixNames } from "./names.js";
 import { MODEL_MB, brewPath, runSetup, setupState } from "./setup.js";
 import * as config from "./config.js";
 
@@ -125,7 +126,7 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       let w = !force && t.words_json ? JSON.parse(t.words_json) : null;
       if (!w) {
         const started = Date.now();
-        w = await transcribeFile(t.file);
+        w = await transcribeFile(t.file, { prompt: transcriberPrompt(namesForMeeting(meetingId)) });
         db.prepare(`UPDATE audio_tracks SET words_json = ? WHERE meeting_id = ? AND track = ?`).run(
           JSON.stringify(w),
           meetingId,
@@ -153,6 +154,8 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       audioEndMs: ends.length ? Math.max(...ends) : Infinity,
       myName,
     });
+    const names = namesForMeeting(meetingId);
+    for (const l of result.lines) l.text = fixNames(l.text, names);
     db.prepare(`UPDATE meetings SET merged_json = ?, record_type = ?, audio_status = 'done', audio_error = NULL WHERE id = ?`).run(
       JSON.stringify(result.lines),
       result.recordType,

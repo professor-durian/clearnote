@@ -1,0 +1,89 @@
+// The names of the people on a call, used to spell them right: given to the
+// transcriber up front, and used to correct captions that guessed ("Liam" for
+// "Lliam"). Only names connected to that call are used, so a different Liam
+// elsewhere is never changed.
+
+import { db } from "./db.js";
+import * as config from "./config.js";
+
+/** Full names connected to a call: invitees, speakers, linked people, you. */
+export function namesForMeeting(meetingId) {
+  const names = new Set();
+  const add = (n) => {
+    const s = String(n || "").trim();
+    if (s && !/@/.test(s) && !/^(unknown|speaker\b|you$)/i.test(s) && /\p{L}/u.test(s)) names.add(s.replace(/\s+-\s+.*$/, "")); // "Kathy Briden - Briden Consulting" -> "Kathy Briden"
+  };
+  const m = db.prepare(`SELECT calendar_event_id FROM meetings WHERE id = ?`).get(meetingId);
+  if (m?.calendar_event_id) {
+    for (const a of db.prepare(`SELECT name FROM event_attendees WHERE event_id = ?`).all(m.calendar_event_id)) add(a.name);
+  }
+  for (const p of db.prepare(`SELECT name FROM participants WHERE meeting_id = ?`).all(meetingId)) add(p.name);
+  try {
+    for (const p of db
+      .prepare(`SELECT p.name FROM meeting_people mp JOIN people p ON p.id = mp.person_id WHERE mp.meeting_id = ?`)
+      .all(meetingId))
+      add(p.name);
+  } catch {
+    /* People not set up yet */
+  }
+  add(config.get("displayName"));
+  return [...names];
+}
+
+/** A prompt for the transcriber: the names it should expect, spelled right. */
+export function transcriberPrompt(names) {
+  return names.length ? `Meeting with ${names.join(", ")}.` : "";
+}
+
+function distance(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+// Everyday words one letter away from a name are left alone.
+const COMMON = new Set(["will", "mark", "rose", "faith", "hope", "grace", "joy", "bill", "pat", "sue", "art", "ken", "eric", "jim", "kate", "anne"]);
+
+/**
+ * Correct near-miss spellings of the call's names in a piece of text: a word
+ * one letter off a name (capitalised, same first letter, at least four letters) becomes the
+ * name. "Liam" -> "Lliam", "Briddon" -> "Briden".
+ */
+export function fixNames(text, names) {
+  const parts = new Map(); // lower-case -> correct spelling
+  for (const n of names) for (const w of n.split(/\s+/)) if (w.length >= 3) parts.set(w.toLowerCase(), w);
+  if (!parts.size) return text;
+  return String(text).replace(/\p{L}[\p{L}'’]*/gu, (word) => {
+    const low = word.toLowerCase();
+    if (parts.has(low)) return word[0] === word[0].toUpperCase() ? parts.get(low) : word; // already right
+    // Only capitalised words, as names are written: "homes" never becomes "Holmes".
+    if (word.length < 4 || COMMON.has(low) || word[0] !== word[0].toUpperCase()) return word;
+    for (const [k, right] of parts) {
+      if (k.length < 4 || k[0] !== low[0]) continue;
+      if (distance(low, k) === 1) return right;
+    }
+    return word;
+  });
+}
+
+/** Correct the name spellings in a call's caption lines (once it has ended). */
+export function fixMeetingNames(meetingId) {
+  const names = namesForMeeting(meetingId);
+  if (!names.length) return 0;
+  const upd = db.prepare(`UPDATE segments SET text = ? WHERE id = ?`);
+  let changed = 0;
+  db.transaction(() => {
+    for (const s of db.prepare(`SELECT id, text FROM segments WHERE meeting_id = ?`).all(meetingId)) {
+      const t = fixNames(s.text, names);
+      if (t !== s.text) {
+        upd.run(t, s.id);
+        changed++;
+      }
+    }
+  })();
+  return changed;
+}

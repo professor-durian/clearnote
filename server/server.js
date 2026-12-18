@@ -29,6 +29,7 @@ import { listDirs, makeDir } from "./folders.js";
 import { usageReport, meetingUsage } from "./usage.js";
 import * as people from "./people.js";
 import * as rules from "./rules.js";
+import { fixMeetingNames } from "./names.js";
 import { toText, filenameFor } from "./export.js";
 import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAudio, onAudioDone } from "./audio.js";
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
@@ -575,6 +576,7 @@ async function evaluateFresh(args) {
 async function summarize(meetingId, template) {
   try {
     rules.recheck(meetingId);
+    fixMeetingNames(meetingId); // "Liam" -> "Lliam", from the call's invitees
     await summarizeOnly(meetingId, template);
   } finally {
     try {
