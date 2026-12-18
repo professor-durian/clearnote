@@ -231,6 +231,24 @@ async function render() {
   $("status").textContent = "Open a call, a video or a web page.";
 }
 
+// The toolbar recorder takes your mic from ClearNote's own background page,
+// which needs Chrome's permission once. Offer it here when it's missing.
+async function micNotice() {
+  if (settings.recordMic === false) return;
+  let state = "prompt";
+  try {
+    state = (await navigator.permissions.query({ name: "microphone" })).state;
+  } catch {
+    return;
+  }
+  if (state === "granted") return;
+  $("micNote").hidden = false;
+  $("allowMic").onclick = (e) => {
+    e.preventDefault();
+    chrome.tabs.create({ url: chrome.runtime.getURL("ui/options.html#allow-mic") });
+  };
+}
+
 async function header() {
   const s = await ask("status");
   base = (s.dashboardUrl || "http://localhost:8787").replace(/\/$/, "");
@@ -253,6 +271,7 @@ async function header() {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   settings = await ask("getSettings");
   header();
+  micNotice();
   await render();
   // Optional: start straight away with the ticked choices.
   if (settings.oneClickRecord === true && !$("go").hidden && $("go").textContent === "Start") $("go").click();
