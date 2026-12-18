@@ -100,6 +100,9 @@
     label: "Zoom",
     // Zoom re-shows recent words with each caption refresh: drop the repeats.
     rollingCaptions: true,
+    // Zoom puts its notices ("This meeting is being transcribed") and buttons
+    // at the top right; start the panel bottom-left, above the toolbar.
+    panelPlace: { bottom: 76, left: 16 },
 
     selectors: {
       captionRoot: [...PANEL_ROOT, ...SUBTITLE_ROOT],

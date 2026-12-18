@@ -69,6 +69,16 @@ else
   echo "CLEARNOTE_NODE=$NODE" >> "$ENV_FILE"
 fi
 
+# ffmpeg turns recordings into MP3s for Drive or a folder.
+if ! command -v ffmpeg >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/ffmpeg ] && [ ! -x /usr/local/bin/ffmpeg ]; then
+  if command -v brew >/dev/null 2>&1; then
+    say "Installing ffmpeg (for saving audio)"
+    brew install ffmpeg || echo "ffmpeg didn't install; audio files won't be saved until it is."
+  else
+    echo "ffmpeg is missing: audio files won't be saved. Install Homebrew from brew.sh, then run this again."
+  fi
+fi
+
 say "Starting the server at login"
 sh "$DIR/server/install-agent.sh"
 

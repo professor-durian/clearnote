@@ -237,6 +237,7 @@
     if (adapter.defers) standBack();
     if (isTop && panelMode !== "hidden") {
       sidebar = new CN.Sidebar({
+        place: adapter.panelPlace || null,
         collapsed: panelMode === "compact",
         dashboardUrl: settings.dashboardUrl || "http://localhost:8787",
         debug: CN.debug,

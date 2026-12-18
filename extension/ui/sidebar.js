@@ -73,7 +73,8 @@
   `;
 
   class Sidebar {
-    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, collapsed = false }) {
+    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, collapsed = false, place = null }) {
+      this.place = place; // default corner for this platform, e.g. { bottom: 76, left: 16 }
       this.onAudio = onAudio; // start or stop recording audio from the page
       this.dashboardUrl = dashboardUrl;
       this.onToggleCapture = onToggleCapture;
@@ -118,6 +119,7 @@
           <span class="state ${s.status === "error" ? "warn" : ""}">${esc(this._short(s))}</span>
           ${s.audioOffered && !s.recordingAudio ? `<button class="quiet" data-act="audio">record audio</button>` : ""}</div>`;
         this.body.querySelector(".collapsed").onclick = () => {
+          if (this._moved) return; // that was a drag, not a click
           this.collapsed = false;
           this.render();
         };
@@ -214,9 +216,11 @@
         oy = 0,
         dragging = false;
       const down = (e) => {
-        const head = e.target.closest?.(".head");
-        if (!head || e.target.closest("button")) return;
+        // Drag the panel by its header, or the small pill anywhere.
+        const handle = e.target.closest?.(".head, .collapsed");
+        if (!handle || e.target.closest("button")) return;
         dragging = true;
+        this._moved = false;
         const r = this.host.getBoundingClientRect();
         sx = e.clientX;
         sy = e.clientY;
@@ -226,14 +230,61 @@
       };
       const move = (e) => {
         if (!dragging) return;
-        this.host.style.left = `${ox + e.clientX - sx}px`;
-        this.host.style.top = `${oy + e.clientY - sy}px`;
-        this.host.style.right = "auto";
+        if (Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy) > 4) this._moved = true;
+        if (!this._moved) return;
+        this._setPos(ox + e.clientX - sx, oy + e.clientY - sy);
       };
-      const up = () => (dragging = false);
+      const up = () => {
+        if (dragging && this._moved) {
+          const r = this.host.getBoundingClientRect();
+          try {
+            chrome.storage.local.set({ [this._posKey()]: { left: r.left, top: r.top } });
+          } catch {
+            /* the position just isn't remembered */
+          }
+        }
+        dragging = false;
+      };
+      this._restorePos();
       this.root.addEventListener("mousedown", down);
       window.addEventListener("mousemove", move);
       window.addEventListener("mouseup", up);
+    }
+
+    _posKey() {
+      return `cn_panel_pos:${location.hostname}`;
+    }
+
+    // Pin by top-left only, so the box around the panel never stretches.
+    _setPos(left, top) {
+      const w = this.host.offsetWidth || 200;
+      const h = this.host.offsetHeight || 40;
+      left = Math.max(4, Math.min(left, window.innerWidth - w - 4));
+      top = Math.max(4, Math.min(top, window.innerHeight - h - 4));
+      Object.assign(this.host.style, { left: `${left}px`, top: `${top}px`, right: "auto", bottom: "auto" });
+    }
+
+    // Where you last put it on this site; otherwise the platform's default corner.
+    _restorePos() {
+      const applyDefault = () => {
+        if (!this.place) return;
+        const p = this.place;
+        Object.assign(this.host.style, {
+          top: p.top != null ? `${p.top}px` : "auto",
+          bottom: p.bottom != null ? `${p.bottom}px` : "auto",
+          left: p.left != null ? `${p.left}px` : "auto",
+          right: p.right != null ? `${p.right}px` : "auto",
+        });
+      };
+      applyDefault();
+      try {
+        chrome.storage.local.get(this._posKey(), (r) => {
+          const saved = r?.[this._posKey()];
+          if (saved) requestAnimationFrame(() => this._setPos(saved.left, saved.top));
+        });
+      } catch {
+        /* keep the default */
+      }
     }
 
     // While you share your screen in the call, the panel hides completely so

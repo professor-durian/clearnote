@@ -278,7 +278,10 @@ export async function saveMeeting(meetingId) {
       const finished = m.audioTracks.filter((t) => t.finished && t.bytes > 0);
       const sig = finished.length ? `${audioTo}|${finished.map((t) => `${t.track}:${t.bytes}:${t.offsetMs}`).join(",")}` : null;
 
-      if (audioTo !== "off" && sig && sig !== r.audio_sig) {
+      // Audio and notes are saved independently: a problem with the audio
+      // (no ffmpeg on this Mac, an upload error) never stops the notes.
+      let audioError = null;
+      if (audioTo !== "off" && sig && sig !== r.audio_sig) try {
         const mp3s = await exportMp3s(meetingId, finished);
         const next = {};
         if (audioTo === "drive") {
@@ -307,6 +310,11 @@ export async function saveMeeting(meetingId) {
         audio = next;
         store(meetingId, { audio_sig: sig, audio_json: JSON.stringify(audio) });
         console.log(`[clearnote] saved audio for "${m.title}" (${Object.keys(audio).join(", ")}) to ${audioTo}`);
+      } catch (err) {
+        audioError = /ENOENT|ffmpeg/i.test(err.message)
+          ? "Audio not saved: this Mac needs ffmpeg. Settings › Recording › Set up on this Mac, then Save to Drive again."
+          : `Audio not saved: ${err.message}`;
+        console.error(`[clearnote] saving audio for ${meetingId} failed:`, err.message);
       }
 
       let docId = row(meetingId).notes_doc_id;
@@ -328,7 +336,7 @@ export async function saveMeeting(meetingId) {
         await drive.writeTabs(docId, notesTabs(m, audio, config.get("displayName")));
         console.log(`[clearnote] ${fresh ? "created" : "updated"} notes doc for "${m.title}"`);
       }
-      store(meetingId, { saved_at: Date.now(), error: null });
+      store(meetingId, { saved_at: Date.now(), error: audioError ? audioError.slice(0, 500) : null });
     } catch (err) {
       console.error(`[clearnote] saving ${meetingId} failed:`, err.message);
       store(meetingId, { error: err.message.slice(0, 500) });
