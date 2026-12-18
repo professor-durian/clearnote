@@ -105,6 +105,13 @@ export function audioFields(meetingId) {
     audioTracks: tracks,
     // On this Mac, or in Drive from the Mac that recorded it.
     hasAudio: tracks.some((t) => t.bytes > 0) || Object.keys(driveAudio(meetingId)).length > 0,
+    // Recorded on another Mac: playable here, fetched from Drive on first play.
+    driveTracks: tracks.some((t) => t.bytes > 0)
+      ? []
+      : Object.keys(driveAudio(meetingId)).map((part) => {
+          const track = part === "call" ? "tab" : "mic";
+          return { track, url: `/api/meetings/${meetingId}/audio/${track}` };
+        }),
   };
 }
 
@@ -269,8 +276,13 @@ export function registerAudioRoutes(app, { requireToken, wrap }) {
 
   app.get(
     "/api/meetings/:id/audio/:track",
-    wrap((req, res) => {
-      const row = getTrack.get(req.params.id, req.params.track);
+    wrap(async (req, res) => {
+      let row = getTrack.get(req.params.id, req.params.track);
+      if (!row) {
+        // Recorded on another Mac: fetch it from Drive the first time it's played.
+        await fetchDriveAudio(req.params.id).catch((err) => console.error(`[clearnote] couldn't fetch audio: ${err.message}`));
+        row = getTrack.get(req.params.id, req.params.track);
+      }
       if (!row || !existsSync(row.file) || statSync(row.file).size === 0) return res.sendStatus(404);
       res.type(row.file.endsWith(".mp3") ? "audio/mpeg" : "audio/webm").sendFile(row.file);
     }),

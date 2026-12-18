@@ -404,7 +404,7 @@ async function renderMeeting(id, tabName = "notes") {
     <sl-tab-group id="mtabs" style="margin-top:12px">
       <sl-tab slot="nav" panel="notes">Notes</sl-tab>
       <sl-tab slot="nav" panel="transcript">Transcript</sl-tab>
-      <sl-tab slot="nav" panel="audio" ${m.audioTracks?.length ? "" : "disabled"}>Audio</sl-tab>
+      <sl-tab slot="nav" panel="audio" ${m.audioTracks?.length || m.driveTracks?.length ? "" : "disabled"}>Audio</sl-tab>
       <sl-tab slot="nav" panel="ask">Ask</sl-tab>
 
       <sl-tab-panel name="notes">${notesPanel(m)}</sl-tab-panel>
@@ -567,7 +567,8 @@ function transcriptPanel(m) {
 }
 
 function audioPanel(m) {
-  if (!m.audioTracks?.length) return `<p class="muted">No audio was recorded for this ${noun(m)}.</p>`;
+  const playable = [...(m.audioTracks || []).filter((t) => t.bytes > 0), ...(m.driveTracks || [])];
+  if (!playable.length) return `<p class="muted">No audio was recorded for this ${noun(m)}.</p>`;
   const status = {
     recording: "Recording…",
     transcribing: "Transcribing the audio on this computer…",
@@ -578,8 +579,8 @@ function audioPanel(m) {
   const names = { tab: "Call (everyone else)", mic: "Your microphone" };
   return `<section class="panel stack">
     ${status ? `<sl-alert variant="${m.audioStatus === "failed" ? "danger" : "warning"}" open><sl-icon slot="icon" name="info-circle"></sl-icon>${esc(status)}</sl-alert>` : ""}
-    ${m.audioTracks
-      .filter((t) => t.bytes > 0)
+    ${m.driveTracks?.length ? `<p class="muted small" style="margin:0">Recorded on your other computer; it loads from Google Drive the first time you play it.</p>` : ""}
+    ${playable
       .map(
         (t) => `<div class="row">
           <span style="width:190px;font-weight:600">${names[t.track] || t.track}</span>
