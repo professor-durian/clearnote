@@ -440,6 +440,7 @@ function notesPanel(m) {
     <div class="main stack">
       <section class="panel">
         <h2>Summary</h2>
+        ${m.previousSummary ? `<p class="muted small" style="margin:-4px 0 8px">An earlier version of this summary is kept. <a href="#" data-act="swap-summary">Switch to it</a> (you can switch back).</p>` : ""}
         ${
           hasSummary
             ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>`
@@ -628,7 +629,8 @@ function wireMeeting(m) {
   title.onchange = () => api(`/meetings/${m.id}`, { method: "PATCH", body: JSON.stringify({ title: title.value }) });
 
   for (const b of view.querySelectorAll("[data-act]")) {
-    b.addEventListener("click", async () => {
+    b.addEventListener("click", async (e) => {
+      e.preventDefault(); // links as well as buttons
       b.loading = true;
       await runAction(b.dataset.act, m);
       b.loading = false;
