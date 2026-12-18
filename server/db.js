@@ -151,6 +151,7 @@ function addColumn(table, column, definition) {
   }
 }
 addColumn("meetings", "calendar_event_id", "TEXT");
+addColumn("meetings", "previous_summary_json", "TEXT"); // kept when a summary is rewritten
 addColumn("calendar_events", "recurring_event_id", "TEXT"); // the series a repeating event belongs to
 addColumn("meetings", "match_confidence", "TEXT");
 addColumn("meetings", "matched_by", "TEXT");
@@ -335,6 +336,7 @@ export function getMeeting(meetingId) {
   return {
     ...m,
     summary: m.summary_json ? JSON.parse(m.summary_json) : null,
+    previousSummary: m.previous_summary_json ? JSON.parse(m.previous_summary_json) : null,
     calendarEvent: event,
     spoke,
     // Invited but never heard from — the thing a transcript alone cannot tell you.
@@ -381,6 +383,8 @@ export function listMeetings({ limit = 60, tag, q } = {}) {
     ...m,
     summary: m.summary_json ? JSON.parse(m.summary_json) : null,
     summary_json: undefined,
+    previousSummary: m.previous_summary_json ? JSON.parse(m.previous_summary_json) : null,
+    previous_summary_json: undefined,
     segmentCount: db
       .prepare(`SELECT COUNT(*) n FROM segments WHERE meeting_id = ?`)
       .get(m.id).n,
@@ -424,6 +428,14 @@ export function searchSegments(q, limit = 80) {
 }
 
 export const saveAnalysis = db.transaction((meetingId, analysis) => {
+  // Keep the summary being replaced, so it can be switched back to.
+  const old = db.prepare(`SELECT summary_json FROM meetings WHERE id = ?`).get(meetingId)?.summary_json;
+  try {
+    const s = old && JSON.parse(old);
+    if (s && (s.tldr || s.headline)) db.prepare(`UPDATE meetings SET previous_summary_json = ? WHERE id = ?`).run(old, meetingId);
+  } catch {
+    /* not a summary worth keeping */
+  }
   db.prepare(
     `UPDATE meetings SET summary_json = ?, status = 'ready', processed_at = ? WHERE id = ?`,
   ).run(JSON.stringify(analysis.summary), Date.now(), meetingId);

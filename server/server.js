@@ -216,6 +216,22 @@ app.use((req, res, next) => {
 });
 
 app.post(
+  "/api/meetings/:id/summary/swap",
+  wrap(async (req, res) => {
+    // Switch between the current summary and the one it replaced.
+    const m = db.prepare(`SELECT summary_json, previous_summary_json FROM meetings WHERE id = ?`).get(req.params.id);
+    if (!m?.previous_summary_json) return res.status(404).json({ error: "no earlier summary" });
+    db.prepare(`UPDATE meetings SET summary_json = ?, previous_summary_json = ? WHERE id = ?`).run(
+      m.previous_summary_json,
+      m.summary_json,
+      req.params.id,
+    );
+    scheduleSave(req.params.id, 1000);
+    res.json({ ok: true });
+  }),
+);
+
+app.post(
   "/api/meetings/:id/save",
   wrap(async (req, res) => {
     await saveMeeting(req.params.id);
@@ -601,8 +617,9 @@ async function summarizeOnly(meetingId, template) {
   }
   forceSummary.delete(meetingId);
   let segments = getSegments(meetingId);
-  if (!segments.length && meeting.merged_json) {
-    // No captions (a website recorded by audio): summarise the audio transcript.
+  if (meeting.merged_json) {
+    // The enhanced transcript (audio + captions) when there is one: it's the
+    // more accurate, and it's the only one for a website recorded by audio.
     segments = JSON.parse(meeting.merged_json).map((l, i) => ({
       id: i, seq: i, speaker: l.speaker, text: l.text, start_ms: l.startMs, end_ms: l.endMs,
     }));

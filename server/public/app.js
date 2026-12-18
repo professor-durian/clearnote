@@ -136,6 +136,9 @@ async function runAction(action, m) {
       const s = r.summary || {};
       if (s.tldr || s.headline) notify("Summary updated.", "success");
       else notify(s.error || s.notice || "No summary was written.", s.error ? "danger" : "warning");
+    } else if (action === "swap-summary") {
+      await api(`/meetings/${m.id}/summary/swap`, { method: "POST", body: "{}" });
+      notify("Switched summaries. Click again to switch back.", "success");
     } else if (action === "save") {
       const r = await api(`/meetings/${m.id}/save`, { method: "POST", body: "{}" });
       if (r.error) notify(`Not saved: ${r.error}`, "danger");
@@ -388,6 +391,7 @@ async function renderMeeting(id, tabName = "notes") {
           </sl-menu>
         </sl-dropdown>
         <sl-button data-act="summary"><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>
+        ${m.previousSummary ? `<sl-button data-act="swap-summary"><sl-icon slot="prefix" name="arrow-left-right"></sl-icon>Use the earlier summary</sl-button>` : ""}
         <sl-button data-act="save"><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive again</sl-button>
         ${m.linked ? `<sl-button href="${esc(m.linked.url)}" target="_blank" rel="noreferrer"><sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>Open in ${esc(m.linked.name || new URL(m.linked.url).hostname)}</sl-button>` : ""}
         <sl-dropdown placement="bottom-end" hoist id="more">
