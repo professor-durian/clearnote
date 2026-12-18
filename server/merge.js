@@ -212,7 +212,7 @@ export function toLines(items) {
  * caption line starts. Returns phrases split at speaker changes, pauses and
  * sentence ends, or null when too few words line up to trust it.
  */
-export function alignSpeakers(words, captions, lagMs, bandMs = 20000) {
+export function alignSpeakers(words, captions, lagMs, bandMs = 20000, voices = null) {
   const cap = [];
   for (const c of captions) {
     const toks = tokens(c.text);
@@ -272,6 +272,11 @@ export function alignSpeakers(words, captions, lagMs, bandMs = 20000) {
     else spk[i] = aud[i].w.startMs + lagMs >= after.lineStart ? after.speaker : before.speaker;
   }
 
+  if (voices?.length) {
+    relabelByVoice(aud, spk, voices);
+    smoothRuns(spk);
+  }
+
   // Caption timing is approximate, so a change of speaker found mid-sentence
   // moves to the nearest sentence end within a few words: people hand over
   // at the end of a sentence, not in the middle of one.
@@ -307,6 +312,63 @@ export function alignSpeakers(words, captions, lagMs, bandMs = 20000) {
   return out;
 }
 
+/**
+ * Voices settle who said what where they're clear. Each voice group is named
+ * by the caption speaker of the words it covers (when one name has most of
+ * them); then a word spoken while exactly one voice is talking, in a turn of
+ * at least a second, takes that voice's name. During cross-talk and very
+ * short turns the captions decide.
+ */
+export function relabelByVoice(aud, spk, voices) {
+  const turns = [...voices].sort((a, b) => a.startMs - b.startMs);
+  const covering = (ms) => turns.filter((v) => v.startMs <= ms && ms < v.endMs); // turns are few per moment
+  const mids = aud.map(({ w }) => (w.startMs + w.endMs) / 2);
+  const tally = new Map();
+  mids.forEach((m, i) => {
+    const c = covering(m);
+    if (c.length !== 1 || !spk[i]) return;
+    const t = tally.get(c[0].voice) || new Map();
+    t.set(spk[i], (t.get(spk[i]) || 0) + 1);
+    tally.set(c[0].voice, t);
+  });
+  const name = new Map();
+  for (const [voice, t] of tally) {
+    const total = [...t.values()].reduce((a, b) => a + b, 0);
+    const [top, n] = [...t.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (total >= 20 && n / total >= 0.6) name.set(voice, top);
+  }
+  // Two groups named the same person would hide someone: keep the larger.
+  const seen = new Map();
+  for (const [voice, who] of name) {
+    const n = [...tally.get(voice).values()].reduce((a, b) => a + b, 0);
+    if (!seen.has(who) || seen.get(who).n < n) seen.set(who, { voice, n });
+  }
+  for (const [voice, who] of [...name]) if (seen.get(who).voice !== voice) name.delete(voice);
+
+  let changed = 0;
+  mids.forEach((m, i) => {
+    const c = covering(m);
+    if (c.length !== 1 || c[0].endMs - c[0].startMs < 1000 || !name.has(c[0].voice)) return;
+    if (spk[i] !== name.get(c[0].voice)) changed++;
+    spk[i] = name.get(c[0].voice);
+  });
+  return changed;
+}
+
+/** A run of one or two words between the same speaker on both sides is theirs. */
+export function smoothRuns(spk, max = 2) {
+  for (let pass = 0; pass < 2; pass++) {
+    let i = 0;
+    while (i < spk.length) {
+      let j = i;
+      while (j + 1 < spk.length && spk[j + 1] === spk[i]) j++;
+      const len = j - i + 1;
+      if (len <= max && i > 0 && j < spk.length - 1 && spk[i - 1] === spk[j + 1]) for (let k = i; k <= j; k++) spk[k] = spk[i - 1];
+      i = j + 1;
+    }
+  }
+}
+
 function median(xs) {
   const s = [...xs].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
@@ -323,7 +385,7 @@ function median(xs) {
  * @param {string} [input.myName]
  * @returns {{lines: object[], recordType: 'captions'|'merged'|'partial', lagMs: number}}
  */
-export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, audioEndMs = Infinity, myName = "" }) {
+export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, audioEndMs = Infinity, myName = "", voiceTurns = null }) {
   if (!tabWords?.length && !micWords?.length) {
     return {
       lines: captions.map((c) => ({ ...c, source: "captions", inferred: false })),
@@ -339,7 +401,7 @@ export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, aud
   const { phrases: phraseOut, lagMs } = attributeTab(tabPh, others);
   // Word-by-word alignment with the captions puts speaker changes where they
   // happen; the phrase matching is the fallback when too little lines up.
-  const tabOut = alignSpeakers(tabWords || [], others, lagMs) || phraseOut;
+  const tabOut = alignSpeakers(tabWords || [], others, lagMs, 20000, voiceTurns) || phraseOut;
   const items = tabOut.map((p) => ({ ...p, source: "audio" }));
 
   if (micWords?.length) {

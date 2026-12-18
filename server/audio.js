@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 import { db, resolveMeetingId, getSegments } from "./db.js";
 import { merge } from "./merge.js";
 import { transcribeFile, transcriptionStatus } from "./transcribe.js";
-import { namesForMeeting, transcriberPrompt, fixNames } from "./names.js";
-import { MODEL_MB, brewPath, runSetup, setupState } from "./setup.js";
+import { namesForMeeting, transcriberPrompt, fixNames, tidyCase } from "./names.js";
+import { voicesReady, voiceTurns } from "./voices.js";
+import { MODEL_MB, brewPath, ensureVoiceModels, runSetup, setupState } from "./setup.js";
 import * as config from "./config.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS audio_tracks (
   if (!cols.includes("audio_status")) db.exec(`ALTER TABLE meetings ADD COLUMN audio_status TEXT`);
   if (!cols.includes("audio_error")) db.exec(`ALTER TABLE meetings ADD COLUMN audio_error TEXT`);
   if (!cols.includes("merged_json")) db.exec(`ALTER TABLE meetings ADD COLUMN merged_json TEXT`);
+  const tcols = db.prepare(`PRAGMA table_info(audio_tracks)`).all().map((c) => c.name);
+  if (!tcols.includes("voices_json")) db.exec(`ALTER TABLE audio_tracks ADD COLUMN voices_json TEXT`);
 }
 
 const getTrack = db.prepare(`SELECT * FROM audio_tracks WHERE meeting_id = ? AND track = ?`);
@@ -189,6 +192,31 @@ export async function processAudio(meetingId, { force = false, manual = false, m
     }));
     const audioStartMs = Math.min(...tracks.map((t) => t.offset_ms));
     const ends = tracks.map((t) => t.end_ms).filter((x) => x != null);
+
+    // Who spoke when on the call track, by voice, when this Mac has the models.
+    // The groups are named in the merge from the captions they overlap.
+    let voiceTurnsMs = null;
+    const tab = tracks.find((t) => t.track === "tab" && t.bytes > 0);
+    if (tab && voicesReady()) {
+      const others = new Set(
+        // Your own voice isn't on the call track.
+        captions
+          .map((c) => c.speaker)
+          .filter((s) => s && !/^unknown/i.test(s) && !(myName && s.toLowerCase().startsWith(String(myName).toLowerCase().split(" ")[0]))),
+      );
+      let turns = !force && tab.voices_json ? JSON.parse(tab.voices_json) : null;
+      if (!turns && others.size >= 2) {
+        try {
+          const started = Date.now();
+          turns = await voiceTurns(tab.file, others.size);
+          db.prepare(`UPDATE audio_tracks SET voices_json = ? WHERE meeting_id = ? AND track = 'tab'`).run(JSON.stringify(turns), meetingId);
+          console.log(`[clearnote] grouped ${others.size} voices for ${meetingId} in ${Math.round((Date.now() - started) / 1000)}s`);
+        } catch (err) {
+          console.error(`[clearnote] voice grouping failed for ${meetingId}: ${err.message}`);
+        }
+      }
+      if (turns) voiceTurnsMs = turns.map((v) => ({ ...v, startMs: v.startMs + tab.offset_ms, endMs: v.endMs + tab.offset_ms }));
+    }
     const result = merge({
       captions,
       tabWords: words.tab || null,
@@ -196,9 +224,10 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       audioStartMs,
       audioEndMs: ends.length ? Math.max(...ends) : Infinity,
       myName,
+      voiceTurns: voiceTurnsMs,
     });
     const names = namesForMeeting(meetingId);
-    for (const l of result.lines) l.text = fixNames(l.text, names);
+    for (const l of result.lines) l.text = tidyCase(fixNames(l.text, names));
     db.prepare(`UPDATE meetings SET merged_json = ?, record_type = ?, audio_status = 'done', audio_error = NULL WHERE id = ?`).run(
       JSON.stringify(result.lines),
       result.recordType,
@@ -323,6 +352,7 @@ export function deleteAudio(meetingId) {
 
 /** On boot: finish anything a crash or restart interrupted. */
 export function resumePending() {
+  if (transcriptionStatus().ready) ensureVoiceModels().catch(() => {});
   const rows = db
     .prepare(`SELECT id FROM meetings WHERE ended_at IS NOT NULL AND audio_status IN ('recording','transcribing','waiting')`)
     .all();

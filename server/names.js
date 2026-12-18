@@ -88,3 +88,10 @@ export function fixMeetingNames(meetingId) {
   })();
   return changed;
 }
+
+/** Light tidy for stretches the transcriber left in lowercase: "i" -> "I", capital at the start. */
+export function tidyCase(text) {
+  let t = String(text).replace(/\bi(?=('m|'ve|'ll|'d)?\b)/g, "I");
+  t = t.replace(/(^|[.?!]\s+)([a-z])/g, (_, a, b) => a + b.toUpperCase());
+  return t;
+}

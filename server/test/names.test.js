@@ -31,3 +31,9 @@ test("names written in lowercase get their capital", () => {
   assert.equal(fixNames("morning kathy how are you", names), "morning Kathy how are you");
   assert.equal(fixNames("thanks Liam", names), "thanks Lliam");
 });
+
+test("lowercase stretches get a capital at the start and a capital I", async () => {
+  const { tidyCase } = await import("../names.js");
+  assert.equal(tidyCase("yeah i'm with you. so i think it works"), "Yeah I'm with you. So I think it works");
+  assert.equal(tidyCase("in the house"), "In the house");
+});

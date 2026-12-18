@@ -3,6 +3,7 @@
 // Optional: ClearNote works from captions alone without any of this.
 
 import { execFile } from "node:child_process";
+import { VOICE_DOWNLOADS } from "./voices.js";
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -12,9 +13,11 @@ import { MODEL, VAD_MODEL, binPath } from "./transcribe.js";
 const DOWNLOADS = [
   { file: MODEL, url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", label: "speech model" },
   { file: VAD_MODEL, url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin", label: "silence model" },
+  // Telling voices apart, to settle who said what (voices.js).
+  ...VOICE_DOWNLOADS,
 ];
 
-export const MODEL_MB = 575;
+export const MODEL_MB = 607;
 
 const state = { running: false, step: "", pct: null, error: null, done: false };
 export const setupState = () => ({ ...state });
@@ -57,6 +60,17 @@ async function download({ file, url, label }) {
 }
 
 /** Runs in the background; poll setupState(). Calls onReady when finished. */
+/** Macs set up before voices existed: fetch the two small voice models quietly. */
+export async function ensureVoiceModels() {
+  for (const d of VOICE_DOWNLOADS) {
+    try {
+      await download(d);
+    } catch (err) {
+      console.error(`[clearnote] couldn't download the ${d.label}: ${err.message}`);
+    }
+  }
+}
+
 export async function runSetup(onReady = () => {}) {
   if (state.running) return;
   Object.assign(state, { running: true, error: null, done: false, pct: null });
