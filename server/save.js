@@ -195,7 +195,7 @@ export async function exportMp3s(meetingId, tracks) {
   const dir = path.join(AUDIO_DIR, meetingId);
   const start = Math.min(...Object.values(byTrack).map((t) => t.offsetMs));
   const delay = (t) => Math.max(0, Math.round(t.offsetMs - start));
-  const out = {};
+  const out = { startMs: start };
   const enc = ["-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "64k"];
 
   const single = async (t, part) => {
@@ -262,7 +262,9 @@ export async function saveMeeting(meetingId) {
     // Settings say where; the meeting's rule says whether.
     const decision = meetingRule(meeting);
     const wantNotes = config.get("saveNotes") && decision?.actions?.saveNotes !== false;
-    const audioTo = decision?.actions?.saveAudio === false ? "off" : config.get("saveAudio");
+    let audioTo = decision?.actions?.saveAudio === false ? "off" : config.get("saveAudio");
+    // Drive is the default; without Google connected, the audio just stays on this Mac.
+    if (audioTo === "drive" && !connectionStatus().drive) audioTo = "off";
     if (!wantNotes && audioTo === "off") return;
     if (["recording", "transcribing"].includes(m.audioStatus)) return; // saved again when it finishes
 
@@ -281,14 +283,17 @@ export async function saveMeeting(meetingId) {
       // Audio and notes are saved independently: a problem with the audio
       // (no ffmpeg on this Mac, an upload error) never stops the notes.
       let audioError = null;
-      if (audioTo !== "off" && sig && sig !== r.audio_sig) try {
-        const mp3s = await exportMp3s(meetingId, finished);
+      // Audio fetched from Drive (recorded on another Mac) is already there.
+      const fetched = db.prepare(`SELECT 1 FROM audio_tracks WHERE meeting_id = ? AND file LIKE '%.mp3'`).get(meetingId);
+      if (!fetched && audioTo !== "off" && sig && sig !== r.audio_sig) try {
+        const { startMs, ...mp3s } = await exportMp3s(meetingId, finished);
         const next = {};
         if (audioTo === "drive") {
           const folderId = await drive.ensureFolder("audio");
           for (const [part, file] of Object.entries(mp3s)) {
             if (part === "mixed" && file === mp3s.call && !mp3s.mic) continue; // one track: no separate mix
             next[part] = {
+              startMs, // where the file starts in the call, so another Mac can transcribe it
               driveId: await drive.uploadFile(file, {
                 name: audioName(m, part),
                 mimeType: "audio/mpeg",

@@ -356,7 +356,7 @@ async function renderMeeting(id, tabName = "notes") {
   const m = await api(`/meetings/${id}`);
   const s = m.summary || {};
   const st = statusOf(m);
-  const hasAudio = m.audioTracks?.some((t) => t.bytes > 0);
+  const hasAudio = m.hasAudio ?? m.audioTracks?.some((t) => t.bytes > 0);
   const hasSummary = !!(s.tldr || s.headline);
 
   view.innerHTML = `

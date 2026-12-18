@@ -52,6 +52,40 @@ function meetingDir(meetingId) {
   return dir;
 }
 
+/** Audio saved to Drive for a capture (by whichever Mac recorded it). */
+export function driveAudio(meetingId) {
+  try {
+    const r = db.prepare(`SELECT audio_json FROM meeting_exports WHERE meeting_id = ?`).get(meetingId);
+    const a = r?.audio_json ? JSON.parse(r.audio_json) : {};
+    return Object.fromEntries(Object.entries(a).filter(([k, v]) => v?.driveId && (k === "call" || k === "mic")));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Audio recorded on another Mac: download its call and mic MP3s from Drive so
+ * this Mac can play and transcribe them. Returns true when tracks are ready.
+ */
+export async function fetchDriveAudio(meetingId) {
+  if (tracksOf.all(meetingId).some((t) => t.bytes > 0)) return true;
+  const parts = driveAudio(meetingId);
+  if (!Object.keys(parts).length) return false;
+  const { downloadFile } = await import("./drive.js");
+  const dir = meetingDir(meetingId);
+  const ins = db.prepare(
+    `INSERT OR REPLACE INTO audio_tracks (meeting_id, track, file, offset_ms, end_ms, bytes, finished) VALUES (?, ?, ?, ?, NULL, ?, 1)`,
+  );
+  for (const [part, v] of Object.entries(parts)) {
+    const track = part === "call" ? "tab" : "mic";
+    const file = path.join(dir, `${track}.mp3`);
+    await downloadFile(v.driveId, file);
+    ins.run(meetingId, track, file, v.startMs || 0, statSync(file).size);
+  }
+  console.log(`[clearnote] fetched audio for ${meetingId} from Drive (${Object.keys(parts).join(", ")})`);
+  return true;
+}
+
 /** Fields the dashboard needs, added to getMeeting()'s result. */
 export function audioFields(meetingId) {
   const m = db.prepare(`SELECT record_type, audio_status, audio_error, merged_json FROM meetings WHERE id = ?`).get(meetingId);
@@ -69,6 +103,8 @@ export function audioFields(meetingId) {
     audioError: m?.audio_error || null,
     mergedLines: m?.merged_json ? JSON.parse(m.merged_json) : null,
     audioTracks: tracks,
+    // On this Mac, or in Drive from the Mac that recorded it.
+    hasAudio: tracks.some((t) => t.bytes > 0) || Object.keys(driveAudio(meetingId)).length > 0,
   };
 }
 
@@ -236,7 +272,7 @@ export function registerAudioRoutes(app, { requireToken, wrap }) {
     wrap((req, res) => {
       const row = getTrack.get(req.params.id, req.params.track);
       if (!row || !existsSync(row.file) || statSync(row.file).size === 0) return res.sendStatus(404);
-      res.type("audio/webm").sendFile(row.file);
+      res.type(row.file.endsWith(".mp3") ? "audio/mpeg" : "audio/webm").sendFile(row.file);
     }),
   );
 
@@ -244,9 +280,17 @@ export function registerAudioRoutes(app, { requireToken, wrap }) {
     "/api/meetings/:id/retranscribe",
     requireToken,
     wrap((req, res) => {
-      if (!tracksOf.all(req.params.id).length) return res.status(404).json({ error: "no audio for this meeting" });
+      const id = req.params.id;
+      if (!tracksOf.all(id).length && !Object.keys(driveAudio(id)).length)
+        return res.status(404).json({ error: "no audio for this meeting" });
       res.json({ ok: true });
-      processAudio(req.params.id, { force: true, manual: true, myName: req.body?.myName || "" }).catch(() => {});
+      // Recorded on another Mac: fetch its audio from Drive first.
+      fetchDriveAudio(id)
+        .then(() => processAudio(id, { force: true, manual: true, myName: req.body?.myName || "" }))
+        .catch((err) => {
+          console.error(`[clearnote] couldn't fetch audio for ${id}: ${err.message}`);
+          setStatus.run("error", `Couldn't get the audio from Drive: ${err.message}`, id);
+        });
     }),
   );
 

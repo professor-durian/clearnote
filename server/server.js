@@ -691,7 +691,7 @@ app.get(
           ...m,
           recordType: a.recordType,
           audioStatus: a.audioStatus,
-          hasAudio: a.audioTracks.some((t) => t.bytes > 0),
+          hasAudio: a.hasAudio,
           saved: { savedAt: s.savedAt, error: s.error, notesUrl: s.notesUrl },
           people: who[m.id] || [],
         };

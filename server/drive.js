@@ -1,7 +1,7 @@
 // Google Drive and Docs, through the same Google connection as the calendar.
 // Uses the drive.file permission: ClearNote sees only what it created.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { accessToken } from "./google.js";
 import * as config from "./config.js";
 
@@ -178,6 +178,12 @@ export async function uploadFile(path, { name, mimeType, folderId, existingId })
   const session = start.headers.get("location");
   const done = await call(session, { method: "PUT", body: data, raw: true, headers: { "content-type": mimeType } });
   return (await done.json()).id;
+}
+
+/** Download a Drive file to a path on this Mac. */
+export async function downloadFile(id, dest) {
+  const res = await call(`${DRIVE}/files/${encodeURIComponent(id)}?alt=media`);
+  writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
 }
 
 export async function createDoc(name, folderId) {

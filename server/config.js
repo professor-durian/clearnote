@@ -52,7 +52,7 @@ export const FIELDS = {
   saveNotes: { default: false }, // a Google Doc per meeting
   notesFolderName: { default: "ClearNote" }, // the one ClearNote folder in Drive; notes at its top
   notesFolderId: { default: "" }, // set by ClearNote when it creates the folder
-  saveAudio: { default: "off" }, // "off" | "drive" | "local"
+  saveAudio: { default: "drive" }, // "off" | "drive" | "local": Drive lets your other computers use it
   audioFolderName: { default: "Audio" }, // subfolder of the ClearNote folder
   audioFolderId: { default: "" },
   audioLocalPath: { default: "" },
