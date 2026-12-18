@@ -152,3 +152,26 @@ test("back-to-back speakers with no pause are split at the sentence end", () => 
     ],
   );
 });
+
+test("an unpunctuated run with no pauses still changes speaker where the captions do", async () => {
+  const { merge } = await import("../merge.js");
+  const said = [
+    ["Jim", "well i do not have much feedback for you this morning i did take a quick look at them when they first came out last week"],
+    ["Kathy", "no well i am not going to go into details of clients but in general what we see is revenue is flat and it has been flat"],
+    ["Lliam", "so here is what i saw we had a timing issue and i think you are right it was the copilot that was about fifteen thousand"],
+  ];
+  // One continuous stream of words, 300 ms each, no punctuation, no gaps.
+  const tabWords = [];
+  const captions = [];
+  let t = 0;
+  for (const [speaker, text] of said) {
+    const start = t;
+    for (const w of text.split(" ")) {
+      tabWords.push({ text: w, startMs: t, endMs: t + 300 });
+      t += 300;
+    }
+    captions.push({ speaker, text, startMs: start + 500, endMs: t + 500 });
+  }
+  const { lines } = merge({ captions, tabWords, micWords: null, audioStartMs: 0, audioEndMs: t + 1000, myName: "Scott" });
+  assert.deepEqual(lines.map((l) => l.speaker), ["Jim", "Kathy", "Lliam"]);
+});

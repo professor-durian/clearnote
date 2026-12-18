@@ -62,6 +62,33 @@ export function phrases(words, gapMs = PHRASE_GAP_MS) {
   return out;
 }
 
+/**
+ * Cut long phrases into short windows. The transcriber sometimes returns
+ * minutes of speech with no punctuation and no pauses, which would otherwise
+ * be one phrase with one speaker. Short windows each take their speaker from
+ * the captions at that moment; toLines() joins runs by the same person again.
+ */
+const WINDOW_WORDS = 8;
+export function splitLong(list, maxWords = 12) {
+  const out = [];
+  for (const p of list) {
+    if (p.words.length <= maxWords) {
+      out.push(p);
+      continue;
+    }
+    for (let i = 0; i < p.words.length; i += WINDOW_WORDS) {
+      const words = p.words.slice(i, i + WINDOW_WORDS);
+      out.push({
+        words,
+        startMs: words[0].startMs,
+        endMs: Math.max(...words.map((w) => w.endMs)),
+        text: joinWords(words.map((w) => w.text)),
+      });
+    }
+  }
+  return out;
+}
+
 function joinWords(parts) {
   return parts
     .map((p) => String(p).trim())
@@ -205,7 +232,7 @@ export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, aud
   const others = captions.filter((c) => !isSelf(c.speaker, myName));
   const selfName = myName || captions.find((c) => isSelf(c.speaker, myName))?.speaker || "You";
 
-  const tabPh = phrases(tabWords || []);
+  const tabPh = splitLong(phrases(tabWords || []));
   const { phrases: tabOut, lagMs } = attributeTab(tabPh, others);
   const items = tabOut.map((p) => ({ ...p, source: "audio" }));
 
