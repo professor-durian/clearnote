@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 import { db, resolveMeetingId, getSegments } from "./db.js";
 import { merge } from "./merge.js";
 import { transcribeFile, transcriptionStatus } from "./transcribe.js";
-import { namesForMeeting, transcriberPrompt, fixNames, tidyCase } from "./names.js";
+import { namesForMeeting, companiesForMeeting, transcriberPrompt, fixNames, tidyCase } from "./names.js";
 import { voicesReady, voiceTurns } from "./voices.js";
+import { saveInterruptions } from "./dynamics.js";
 import { MODEL_MB, brewPath, ensureVoiceModels, runSetup, setupState } from "./setup.js";
 import * as config from "./config.js";
 
@@ -172,7 +173,7 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       let w = !force && t.words_json ? JSON.parse(t.words_json) : null;
       if (!w) {
         const started = Date.now();
-        w = await transcribeFile(t.file, { prompt: transcriberPrompt(namesForMeeting(meetingId)) });
+        w = await transcribeFile(t.file, { prompt: transcriberPrompt(namesForMeeting(meetingId), companiesForMeeting(meetingId)) });
         db.prepare(`UPDATE audio_tracks SET words_json = ? WHERE meeting_id = ? AND track = ?`).run(
           JSON.stringify(w),
           meetingId,
@@ -228,6 +229,7 @@ export async function processAudio(meetingId, { force = false, manual = false, m
     });
     const names = namesForMeeting(meetingId);
     for (const l of result.lines) l.text = tidyCase(fixNames(l.text, names));
+    saveInterruptions(meetingId, result.lines, voiceTurnsMs); // who cut in on whom, from the voice turns
     db.prepare(`UPDATE meetings SET merged_json = ?, record_type = ?, audio_status = 'done', audio_error = NULL WHERE id = ?`).run(
       JSON.stringify(result.lines),
       result.recordType,
@@ -353,6 +355,20 @@ export function deleteAudio(meetingId) {
 /** On boot: finish anything a crash or restart interrupted. */
 export function resumePending() {
   if (transcriptionStatus().ready) ensureVoiceModels().catch(() => {});
+  // Calls whose voices were grouped before interruptions were counted.
+  for (const r of db
+    .prepare(
+      `SELECT m.id, m.merged_json, t.voices_json, t.offset_ms FROM meetings m JOIN audio_tracks t ON t.meeting_id = m.id AND t.track = 'tab'
+        WHERE m.merged_json IS NOT NULL AND t.voices_json IS NOT NULL AND m.interruptions_json IS NULL`,
+    )
+    .all()) {
+    try {
+      const turns = JSON.parse(r.voices_json).map((v) => ({ ...v, startMs: v.startMs + r.offset_ms, endMs: v.endMs + r.offset_ms }));
+      saveInterruptions(r.id, JSON.parse(r.merged_json), turns);
+    } catch {
+      /* counted the next time the call's audio is processed */
+    }
+  }
   const rows = db
     .prepare(`SELECT id FROM meetings WHERE ended_at IS NOT NULL AND audio_status IN ('recording','transcribing','waiting')`)
     .all();

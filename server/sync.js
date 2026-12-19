@@ -24,7 +24,7 @@ const CHILDREN = {
   tags: "tag",
   participants: "name",
 };
-const LOCAL_COLS = new Set(["sync_hash", "sync_at", "sync_device", "sync_file_id"]);
+const LOCAL_COLS = new Set(["sync_hash", "sync_at", "sync_device", "sync_file_id", "sync_remote_hash"]);
 
 const cols = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 for (const [c, def] of [
@@ -32,6 +32,11 @@ for (const [c, def] of [
   ["sync_at", "INTEGER"], // when that content was written
   ["sync_device", "TEXT"], // the computer that recorded it (null: this one)
   ["sync_file_id", "TEXT"], // its file in Drive
+  // The hash on the Drive file last read or written. Kept apart from sync_hash
+  // (this computer's own view of the content): a computer on another version
+  // sees different columns, and comparing its hash with ours made both sides
+  // re-send every meeting on every round.
+  ["sync_remote_hash", "TEXT"],
 ]) {
   if (!cols("meetings").includes(c)) db.exec(`ALTER TABLE meetings ADD COLUMN ${c} ${def}`);
 }
@@ -77,16 +82,25 @@ export function meetingContent(id) {
       .map(({ id: _rowId, meeting_id: _m, ...row }) => row);
   }
   const exp = db.prepare(`SELECT notes_doc_id, audio_json, saved_at FROM meeting_exports WHERE meeting_id = ?`).get(id) || null;
-  return { meeting, children, exports: exp };
+  // What you've noted about the people on the call (role, company, notes).
+  const profiles = profilesFor(id);
+  return { meeting, children, exports: exp, ...(profiles.length ? { profiles } : {}) };
 }
 
 // Key order differs between databases (columns added in a different order),
 // so hash a canonical form: otherwise two computers would keep re-sending.
+// Empty values are left out, so a column added in a newer version doesn't
+// change the hash of meetings that don't use it yet.
 const canonical = (v) =>
   Array.isArray(v)
     ? v.map(canonical)
     : v && typeof v === "object"
-      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .filter((k) => v[k] !== null && v[k] !== undefined)
+            .map((k) => [k, canonical(v[k])]),
+        )
       : v;
 export const hashOf = (content) => createHash("sha256").update(JSON.stringify(canonical(content))).digest("hex").slice(0, 32);
 
@@ -123,7 +137,7 @@ export function applyContent(content, { hash, at, device, fileId }) {
          ON CONFLICT(meeting_id) DO UPDATE SET notes_doc_id = excluded.notes_doc_id, audio_json = excluded.audio_json, saved_at = excluded.saved_at`,
       ).run(id, exp.notes_doc_id, exp.audio_json, exp.saved_at);
     }
-    db.prepare(`UPDATE meetings SET sync_hash = ?, sync_at = ?, sync_device = ?, sync_file_id = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE meetings SET sync_remote_hash = ?, sync_at = ?, sync_device = ?, sync_file_id = ? WHERE id = ?`).run(
       hash,
       at,
       device === deviceName() ? null : device,
@@ -131,11 +145,19 @@ export function applyContent(content, { hash, at, device, fileId }) {
       id,
     );
   })();
-  onReceived(id);
+  onReceived(id, content);
+  // This computer's own view of what it now holds. It can differ from the
+  // sender's hash (another version, other columns) without anything to send.
+  db.prepare(`UPDATE meetings SET sync_hash = ? WHERE id = ?`).run(hashOf(meetingContent(id)), id);
 }
 
 let onReceived = () => {};
-/** Called with a meeting id after one arrives from another computer. */
+let profilesFor = () => [];
+/** Supplies the people profiles that travel with a meeting. */
+export function setProfileSource(fn) {
+  profilesFor = fn;
+}
+/** Called with a meeting id (and its content) after one arrives from another computer. */
 export function onMeetingReceived(fn) {
   onReceived = fn;
 }
@@ -200,7 +222,7 @@ export async function syncNow() {
     // Pull
     for (const [id, f] of byMeeting) {
       const p = f.appProperties || {};
-      const local = db.prepare(`SELECT id, sync_hash, sync_at, ended_at FROM meetings WHERE id = ?`).get(id);
+      const local = db.prepare(`SELECT id, sync_hash, sync_remote_hash, sync_at, ended_at FROM meetings WHERE id = ?`).get(id);
       if (p.deleted === "1") {
         if (local && p.by !== me) {
           db.prepare(`DELETE FROM meetings WHERE id = ?`).run(id);
@@ -209,7 +231,7 @@ export async function syncNow() {
         }
         continue;
       }
-      if (!p.hash || (local && local.sync_hash === p.hash)) continue;
+      if (!p.hash || (local && (local.sync_remote_hash || local.sync_hash) === p.hash)) continue;
       if (local) {
         // Changed here too since the last sync? Keep whichever was written last.
         const c = meetingContent(id);
@@ -240,7 +262,7 @@ export async function syncNow() {
         body: { format: FORMAT, device: origin, writtenBy: myName, at, content },
         props: { meeting: r.id, hash, at: String(at), by: me, device: origin.slice(0, 60) },
       });
-      db.prepare(`UPDATE meetings SET sync_hash = ?, sync_at = ?, sync_file_id = ? WHERE id = ?`).run(hash, at, fileId, r.id);
+      db.prepare(`UPDATE meetings SET sync_hash = ?, sync_remote_hash = ?, sync_at = ?, sync_file_id = ? WHERE id = ?`).run(hash, hash, at, fileId, r.id);
       sent++;
       console.log(`[clearnote] sync: sent ${r.id}`);
     }

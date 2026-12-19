@@ -98,3 +98,27 @@ test("“This is me” moves a person's names and email to your own", () => {
   people.syncMeetingPeople(id); // a later rebuild doesn't bring them back
   assert.ok(!people.listPeople().some((x) => x.name === "+66 92 000 0012"));
 });
+
+test("a profile is saved, shown in the list, and handed to the summary as background", async () => {
+  const id = meeting("Profile call", 9e12, ["Quinn Okafor"], [{ email: "quinn.okafor@example.com", name: "Quinn Okafor" }]);
+  const dana = people.listPeople().find((p) => p.email === "quinn.okafor@example.com");
+  people.updatePerson(dana.id, { role: "Finance director", company: "Northwind", notes: "Owns the budget." });
+  assert.equal(people.listPeople().find((p) => p.id === dana.id).role, "Finance director");
+  const profiles = people.profilesForMeeting(id);
+  assert.equal(profiles.length, 1);
+  const { header } = await import("../ai.js");
+  const m = db.prepare(`SELECT * FROM meetings WHERE id = ?`).get(id);
+  const text = header(m, [], { profiles });
+  assert.match(text, /Quinn Okafor: Finance director, Northwind\. Owns the budget\./);
+  const { transcriberPrompt, companiesForMeeting } = await import("../names.js");
+  assert.equal(transcriberPrompt(["Quinn Okafor"], companiesForMeeting(id)), "Meeting with Quinn Okafor. Companies: Northwind.");
+});
+
+test("a profile from another computer applies only when it's newer", () => {
+  const dana = people.listPeople().find((p) => p.email === "quinn.okafor@example.com");
+  const at = db.prepare(`SELECT profile_at FROM people WHERE id = ?`).get(dana.id).profile_at;
+  people.applyProfiles([{ email: "quinn.okafor@example.com", role: "Old title", at: at - 1000 }]);
+  assert.equal(people.getPerson(dana.id).role, "Finance director");
+  people.applyProfiles([{ email: "quinn.okafor@example.com", role: "CFO", company: "Northwind", at: at + 1000 }]);
+  assert.equal(people.getPerson(dana.id).role, "CFO");
+});

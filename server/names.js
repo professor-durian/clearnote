@@ -30,9 +30,26 @@ export function namesForMeeting(meetingId) {
   return [...names];
 }
 
-/** A prompt for the transcriber: the names it should expect, spelled right. */
-export function transcriberPrompt(names) {
-  return names.length ? `Meeting with ${names.join(", ")}.` : "";
+/** A prompt for the transcriber: the names (and companies) it should expect, spelled right. */
+export function transcriberPrompt(names, companies = []) {
+  if (!names.length) return "";
+  const co = [...new Set(companies.map((c) => String(c || "").trim()).filter(Boolean))];
+  return `Meeting with ${names.join(", ")}.${co.length ? ` Companies: ${co.join(", ")}.` : ""}`;
+}
+
+/** Companies of the people on a call, from their profiles. */
+export function companiesForMeeting(meetingId) {
+  try {
+    return db
+      .prepare(
+        `SELECT DISTINCT p.company FROM meeting_people mp JOIN people p ON p.id = mp.person_id
+          WHERE mp.meeting_id = ? AND p.company IS NOT NULL`,
+      )
+      .all(meetingId)
+      .map((r) => r.company);
+  } catch {
+    return [];
+  }
 }
 
 function distance(a, b) {

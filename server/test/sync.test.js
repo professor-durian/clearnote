@@ -63,3 +63,20 @@ test("meetings are found by transcript search after arriving", () => {
   const hit = db.prepare(`SELECT meeting_id FROM segments_fts WHERE segments_fts MATCH 'budget'`).all().map((r) => r.meeting_id);
   assert.ok(hit.includes(id));
 });
+
+test("content from a computer on another version isn't sent straight back", () => {
+  const id = meeting();
+  const content = JSON.parse(JSON.stringify(sync.meetingContent(id)));
+  // The other computer doesn't know one of our columns, and has one we don't.
+  delete content.meeting.summary_versions_json;
+  content.meeting.column_from_the_future = "x";
+  const theirHash = sync.hashOf(content);
+  sync.applyContent(content, { hash: theirHash, at: 50, device: "Other Mac", fileId: "f9" });
+  const row = db.prepare(`SELECT sync_hash, sync_remote_hash FROM meetings WHERE id = ?`).get(id);
+  assert.equal(row.sync_remote_hash, theirHash, "remembers the file it read");
+  assert.equal(row.sync_hash, sync.hashOf(sync.meetingContent(id)), "and its own view, so there's nothing to push");
+});
+
+test("an unused column doesn't change a meeting's hash", () => {
+  assert.equal(sync.hashOf({ a: 1, later: null }), sync.hashOf({ a: 1 }));
+});

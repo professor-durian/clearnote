@@ -33,7 +33,8 @@ import { fixMeetingNames } from "./names.js";
 import { toText, filenameFor } from "./export.js";
 import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAudio, onAudioDone } from "./audio.js";
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
-import { syncNow, syncState, startSyncLoop, markDeleted, onMeetingReceived, onMeetingRemoved } from "./sync.js";
+import { meetingDynamics, personDynamics } from "./dynamics.js";
+import { syncNow, syncState, startSyncLoop, markDeleted, onMeetingReceived, onMeetingRemoved, setProfileSource } from "./sync.js";
 import { versionInfo, checkForUpdate, updateState, applyUpdate, startUpdateChecks } from "./update.js";
 import { deliver, sendTest, webhookStatus, webhookRound, startWebhookLoop, resetDeliveries, captureDeleted, linkedRecord } from "./webhook.js";
 
@@ -341,7 +342,7 @@ app.get(
   wrap((req, res) => {
     const p = people.getPerson(Number(req.params.id));
     if (!p) return res.status(404).json({ error: "unknown person" });
-    res.json(p);
+    res.json({ ...p, dynamics: personDynamics(p, p.meetings.map((m) => m.id)) });
   }),
 );
 app.patch(
@@ -643,7 +644,7 @@ async function summarizeOnly(meetingId, template) {
   // Hand the model the calendar event too: the agenda and the real invitee
   // names make for better owners than a caption spelling.
   const event = meeting.calendar_event_id ? getEvent(meeting.calendar_event_id) : null;
-  const context = { event, attendees: event?.attendees || [] };
+  const context = { event, attendees: event?.attendees || [], profiles: people.profilesForMeeting(meetingId) };
   try {
     const analysis = await analyzeMeeting(meeting, segments, template, context);
     saveAnalysis(meetingId, { ...analysis, source: meeting.merged_json ? "enhanced" : "captions" });
@@ -681,6 +682,7 @@ app.post(
     const answer = await askMeeting(meeting, getSegments(id), question, req.body?.history || [], {
       event,
       attendees: event?.attendees || [],
+      profiles: people.profilesForMeeting(id),
     });
     res.json(answer);
   }),
@@ -720,7 +722,14 @@ app.get(
   wrap((req, res) => {
     const m = getMeeting(req.params.id);
     if (!m) return res.status(404).json({ error: "unknown meeting" });
-    res.json({ ...m, ...audioFields(m.id), saved: exportStatus(m.id), aiUsage: meetingUsage(m.id), linked: linkedRecord(m.id) });
+    res.json({
+      ...m,
+      ...audioFields(m.id),
+      saved: exportStatus(m.id),
+      aiUsage: meetingUsage(m.id),
+      linked: linkedRecord(m.id),
+      dynamics: meetingDynamics(m.id),
+    });
   }),
 );
 
@@ -905,9 +914,11 @@ const stale = db
 for (const row of stale) summarize(row.id).catch(() => {});
 resumePending();
 // Meetings from your other computers, and updates from GitHub. Not in tests.
-onMeetingReceived((id) => {
+setProfileSource(people.profilesForMeeting);
+onMeetingReceived((id, content) => {
   try {
     people.syncMeetingPeople(id);
+    people.applyProfiles(content?.profiles);
   } catch {
     /* the People list catches up on the next backfill */
   }

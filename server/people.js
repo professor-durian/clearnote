@@ -32,6 +32,20 @@ CREATE TABLE IF NOT EXISTS meeting_people (
 CREATE INDEX IF NOT EXISTS meeting_people_person ON meeting_people(person_id);
 `);
 
+// What you know about someone: used by summaries (who is speaking, and from
+// what position) and to spell company names in audio transcripts.
+{
+  const have = db.prepare(`PRAGMA table_info(people)`).all().map((c) => c.name);
+  for (const [c, def] of [
+    ["role", "TEXT"],
+    ["company", "TEXT"],
+    ["notes", "TEXT"],
+    ["profile_at", "INTEGER"], // when the three above last changed (for sync)
+  ]) {
+    if (!have.includes(c)) db.exec(`ALTER TABLE people ADD COLUMN ${c} ${def}`);
+  }
+}
+
 export const norm = (s) =>
   String(s || "")
     .toLowerCase()
@@ -146,7 +160,7 @@ export function syncAllPeople() {
 export function listPeople({ q = "", sort = "meetings", includeHidden = false } = {}) {
   const rows = db
     .prepare(
-      `SELECT p.id, p.name, p.email, p.hidden,
+      `SELECT p.id, p.name, p.email, p.hidden, p.role, p.company,
               COUNT(mp.meeting_id) meetings, SUM(mp.spoke) spoke,
               MAX(m.started_at) last_met, MIN(m.started_at) first_met
          FROM people p
@@ -216,7 +230,15 @@ export function getPerson(id) {
   return { ...p, aliases, meetings, actions };
 }
 
-export function updatePerson(id, { name, email, hidden }) {
+export function updatePerson(id, { name, email, hidden, role, company, notes }) {
+  const profile = { role, company, notes };
+  if (Object.values(profile).some((v) => v !== undefined)) {
+    for (const [k, v] of Object.entries(profile)) {
+      if (v === undefined) continue;
+      db.prepare(`UPDATE people SET ${k} = ? WHERE id = ?`).run(String(v).trim().slice(0, k === "notes" ? 2000 : 120) || null, id);
+    }
+    db.prepare(`UPDATE people SET profile_at = ? WHERE id = ?`).run(Date.now(), id);
+  }
   if (name !== undefined && String(name).trim()) {
     db.prepare(`UPDATE people SET name = ? WHERE id = ?`).run(String(name).trim(), id);
     addAlias.run(norm(name), id);
@@ -246,7 +268,38 @@ export function mergePeople(fromId, intoId) {
     addAlias.run(norm(from.name), intoId);
     db.prepare(`DELETE FROM people WHERE id = ?`).run(fromId);
     if (!into.email && from.email) db.prepare(`UPDATE people SET email = ? WHERE id = ?`).run(from.email, intoId);
+    // Keep what was noted about the person being folded in, where the other has nothing.
+    for (const k of ["role", "company", "notes"]) {
+      if (!into[k] && from[k]) db.prepare(`UPDATE people SET ${k} = ?, profile_at = ? WHERE id = ?`).run(from[k], Date.now(), intoId);
+    }
   })();
+}
+
+/** The people on a call who have a profile: [{name, email, role, company, notes, at}]. */
+export function profilesForMeeting(meetingId) {
+  return db
+    .prepare(
+      `SELECT p.name, p.email, p.role, p.company, p.notes, p.profile_at AS at
+         FROM meeting_people mp JOIN people p ON p.id = mp.person_id
+        WHERE mp.meeting_id = ? AND (p.role IS NOT NULL OR p.company IS NOT NULL OR p.notes IS NOT NULL)
+        ORDER BY p.email, p.name`,
+    )
+    .all(meetingId);
+}
+
+/** Profiles that arrived with a meeting from another computer: the newer one wins. */
+export function applyProfiles(profiles = []) {
+  for (const f of profiles) {
+    const p = (f.email && byEmail.get(String(f.email).toLowerCase())) || (f.name && byAlias.get(norm(f.name)));
+    if (!p || Number(f.at || 0) <= Number(p.profile_at || 0)) continue;
+    db.prepare(`UPDATE people SET role = ?, company = ?, notes = ?, profile_at = ? WHERE id = ?`).run(
+      f.role || null,
+      f.company || null,
+      f.notes || null,
+      Number(f.at),
+      p.id,
+    );
+  }
 }
 
 /** Meeting ids attended by every one of these people. */

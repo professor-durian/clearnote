@@ -506,6 +506,7 @@ function notesPanel(m) {
             : ""
         }
       </section>
+      ${talkPanel(m)}
       ${calendarPanel(m)}
       ${
         m.aiUsage?.calls
@@ -516,6 +517,38 @@ function notesPanel(m) {
       }
     </aside>
   </div>`;
+}
+
+const pct = (x) => `${Math.round(x * 100)}%`;
+const times = (n) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+
+/** Who spoke how much on a call: counted from the transcript, nothing inferred. */
+function talkPanel(m) {
+  const d = m.dynamics;
+  if (!d) return "";
+  const basis =
+    d.confidence === "low"
+      ? "Speaker names on this call are uncertain, so treat these as rough."
+      : d.interruptionsMeasured
+        ? "Counted from the audio transcript and the voices."
+        : "Counted from the captions. Interruptions need recorded audio.";
+  return `<section class="panel">
+    <h2>Who spoke</h2>
+    ${d.speakers
+      .map((s) => {
+        const bits = [];
+        if (s.questions) bits.push(`${s.questions} question${s.questions === 1 ? "" : "s"}`);
+        if (s.cutIn) bits.push(`interrupted others ${times(s.cutIn)}`);
+        if (s.wasCutIn) bits.push(`was interrupted ${times(s.wasCutIn)}`);
+        return `<div style="padding:5px 0">
+          <div class="row" style="justify-content:space-between;gap:8px"><span>${esc(s.speaker)}${s.self ? ` <span class="muted small">(you)</span>` : ""}</span><b>${pct(s.share)}</b></div>
+          <div style="height:4px;border-radius:2px;background:var(--sl-color-neutral-200);margin:3px 0"><div style="height:4px;border-radius:2px;width:${Math.max(1, Math.round(s.share * 100))}%;background:var(--sl-color-neutral-500)"></div></div>
+          ${bits.length ? `<div class="muted small">${bits.join(" · ")}</div>` : ""}
+        </div>`;
+      })
+      .join("")}
+    <p class="muted small" style="margin:8px 0 0">Share of the words spoken. ${basis}${d.notes.length ? ` ${esc(d.notes.join(" "))}` : ""}</p>
+  </section>`;
 }
 
 function calendarPanel(m) {
@@ -1688,8 +1721,8 @@ async function renderPeople() {
         <tbody id="prows">
           ${list
             .map(
-              (p) => `<tr data-find="${esc(`${p.name} ${p.email || ""}`.toLowerCase())}">
-                <td><a class="mtitle" href="#/people/${p.id}">${esc(p.name)}</a><div class="muted small">${esc(p.email || "no email yet")}</div></td>
+              (p) => `<tr data-find="${esc(`${p.name} ${p.email || ""} ${p.role || ""} ${p.company || ""}`.toLowerCase())}">
+                <td><a class="mtitle" href="#/people/${p.id}">${esc(p.name)}</a><div class="muted small">${esc([p.role, p.company].filter(Boolean).join(", ") || p.email || "no email yet")}</div></td>
                 <td>${p.meetings}</td>
                 <td>${p.spoke}</td>
                 <td style="white-space:nowrap">${when(p.last_met)}</td>
@@ -1711,6 +1744,28 @@ async function renderPeople() {
   });
 }
 
+/** One person across their calls: averages and the direction of their speaking share. */
+function personTalkPanel(p) {
+  const s = p.dynamics?.summary;
+  if (!s) return "";
+  const first = esc(p.name.split(" ")[0]);
+  const calls = `${s.calls} call${s.calls === 1 ? "" : "s"}`;
+  const per = (x) => (x >= 10 ? Math.round(x) : Math.round(x * 10) / 10);
+  const lines = [
+    `Speaks <b>${pct(s.share)}</b> of the words on average, across ${calls}.`,
+    `Asks about <b>${per(s.questions)}</b> question${per(s.questions) === 1 ? "" : "s"} a call.`,
+  ];
+  if (s.cutIn !== null)
+    lines.push(`Interrupts others about <b>${per(s.cutIn)}</b> time${per(s.cutIn) === 1 ? "" : "s"} a call, and is interrupted about <b>${per(s.wasCutIn)}</b> time${per(s.wasCutIn) === 1 ? "" : "s"} (${s.cutCalls} call${s.cutCalls === 1 ? "" : "s"} with audio).`);
+  if (s.trend && Math.abs(s.trend.recent - s.trend.earlier) >= 0.03)
+    lines.push(`Speaking ${s.trend.recent > s.trend.earlier ? "more" : "less"} lately: ${pct(s.trend.recent)} in recent calls, ${pct(s.trend.earlier)} before.`);
+  return `<section class="panel">
+    <h2>In calls</h2>
+    ${lines.map((l) => `<p style="margin:0 0 6px">${l}</p>`).join("")}
+    <p class="muted small" style="margin:6px 0 0">Counted from ${first}'s lines in the transcripts. Calls where speaker names are uncertain are left out.</p>
+  </section>`;
+}
+
 async function renderPerson(id) {
   view.innerHTML = loading("Loading…");
   const [p, everyone] = await Promise.all([api(`/people/${id}`), api("/people?sort=name&hidden=1")]);
@@ -1722,6 +1777,7 @@ async function renderPerson(id) {
       <div class="info">
         <label class="sr" for="pname">Name</label>
         <input class="edit-title" id="pname" value="${esc(p.name)}" />
+        ${p.role || p.company ? `<p style="margin:4px 0 0">${esc([p.role, p.company].filter(Boolean).join(", "))}</p>` : ""}
         <p class="muted" style="margin:4px 0 8px">${p.email ? esc(p.email) : "No email yet"} · ${p.meetings.length} meeting${p.meetings.length === 1 ? "" : "s"} · spoke in ${spoke}
           ${p.meetings.length ? ` · last met ${when(p.meetings[0].started_at)}` : ""}</p>
         ${p.aliases.length > 1 ? `<p class="muted small" style="margin:0">Also appears as: ${esc(p.aliases.join(", "))}</p>` : ""}
@@ -1746,7 +1802,7 @@ async function renderPerson(id) {
       <div class="main">
         <div class="tablebox">
           <table class="meetings" style="min-width:600px">
-            <thead><tr><th>Meeting</th><th>When</th><th>Role</th></tr></thead>
+            <thead><tr><th>Meeting</th><th>When</th><th>Share of talk</th><th>Part</th></tr></thead>
             <tbody>
               ${p.meetings
                 .map(
@@ -1754,6 +1810,12 @@ async function renderPerson(id) {
                     <td><a class="mtitle" href="#/m/${esc(m.id)}">${esc(m.title || "Untitled meeting")}</a>
                       <div class="headline">${esc(m.headline || m.platform_label || m.platform)}</div></td>
                     <td style="white-space:nowrap">${when(m.started_at)}</td>
+                    <td style="white-space:nowrap">${(() => {
+                      const c = p.dynamics?.perCall?.[m.id];
+                      if (!c) return `<span class="muted">—</span>`;
+                      const extra = [c.questions ? `${c.questions} question${c.questions === 1 ? "" : "s"}` : "", c.cutIn ? `interrupted ${times(c.cutIn)}` : ""].filter(Boolean).join(" · ");
+                      return `${c.confidence === "low" ? "about " : ""}<b>${pct(c.share)}</b>${c.confidence === "low" ? ` <span class="muted small">names uncertain</span>` : ""}${extra ? `<div class="muted small">${extra}</div>` : ""}`;
+                    })()}</td>
                     <td>${m.spoke ? tag("Spoke", "primary") : m.response === "declined" ? tag("Declined") : tag("Invited")}</td>
                   </tr>`,
                 )
@@ -1763,6 +1825,14 @@ async function renderPerson(id) {
         </div>
       </div>
       <aside class="side stack">
+        <section class="panel stack" style="gap:10px">
+          <h2 style="margin:0">Profile</h2>
+          <sl-input id="prole" size="small" label="Role" placeholder="e.g. Owner and CEO" value="${esc(p.role || "")}"></sl-input>
+          <sl-input id="pcompany" size="small" label="Company" value="${esc(p.company || "")}"></sl-input>
+          <sl-textarea id="pnotes" size="small" label="Notes" rows="3" resize="auto" placeholder="Anything worth knowing when reading their calls" value="${esc(p.notes || "")}"></sl-textarea>
+          <p class="muted small" style="margin:0">Background for summaries and next-step owners, and to spell the company right in audio transcripts. It stays in ClearNote and syncs to your other computers.</p>
+        </section>
+        ${personTalkPanel(p)}
         <section class="panel">
           <h2>Open next steps</h2>
           ${
@@ -1788,6 +1858,12 @@ async function renderPerson(id) {
     </sl-dialog>`;
 
   const patch = (body) => api(`/people/${p.id}`, { method: "PATCH", body: JSON.stringify(body) });
+  for (const [el, key] of [["prole", "role"], ["pcompany", "company"], ["pnotes", "notes"]]) {
+    document.getElementById(el).addEventListener("sl-change", async (e) => {
+      await patch({ [key]: e.target.value });
+      notify("Profile saved.", "success");
+    });
+  }
   const name = document.getElementById("pname");
   name.onchange = async () => {
     if (name.value.trim()) await patch({ name: name.value.trim() });

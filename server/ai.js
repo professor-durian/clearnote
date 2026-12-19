@@ -247,11 +247,11 @@ export function renderTranscript(segments) {
   return segments.map((s) => `[${clock(s.start_ms)}] ${s.speaker}: ${s.text}`).join("\n");
 }
 
-function header(meeting, segments, context = {}) {
+export function header(meeting, segments, context = {}) {
   const mins = meeting.ended_at
     ? Math.round((meeting.ended_at - meeting.started_at) / 60000)
     : null;
-  const { event, attendees = [] } = context;
+  const { event, attendees = [], profiles = [] } = context;
 
   // Calendar context is worth a lot here: it gives the model the real agenda
   // and real names, so owners stop being guessed from a caption spelling.
@@ -261,6 +261,18 @@ function header(meeting, segments, context = {}) {
         .join(", ")}`
     : null;
 
+  // What the user has noted about the people on the call: who they are and
+  // where they speak from. Background for judging owners and weight, not
+  // something to repeat back in the summary.
+  const known = profiles.length
+    ? `About the people (the user's own notes; use as background, don't quote):\n${profiles
+        .map(
+          (p) =>
+            `- ${p.name}${[p.role, p.company].filter(Boolean).length ? `: ${[p.role, p.company].filter(Boolean).join(", ")}` : ""}${p.notes ? `. ${String(p.notes).slice(0, 400)}` : ""}`,
+        )
+        .join("\n")}`
+    : null;
+
   return [
     `Title: ${meeting.title || "Untitled meeting"}`,
     `Platform: ${meeting.platform_label || meeting.platform}`,
@@ -268,6 +280,7 @@ function header(meeting, segments, context = {}) {
     mins !== null ? `Duration: ${mins} minutes` : null,
     event?.description ? `Calendar description: ${event.description.slice(0, 1500)}` : null,
     invited,
+    known,
     `Transcript lines: ${segments.length}`,
   ]
     .filter(Boolean)
