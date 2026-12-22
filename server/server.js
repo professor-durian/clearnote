@@ -238,7 +238,9 @@ app.post(
 app.post(
   "/api/meetings/:id/save",
   wrap(async (req, res) => {
-    await saveMeeting(req.params.id);
+    // {notes, audio}: what you asked to save, whatever Settings and the rule say.
+    const asked = req.body?.notes || req.body?.audio ? { notes: !!req.body.notes, audio: !!req.body.audio } : null;
+    await saveMeeting(req.params.id, asked);
     res.json(exportStatus(req.params.id));
   }),
 );

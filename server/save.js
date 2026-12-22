@@ -252,21 +252,43 @@ export function exportStatus(meetingId) {
 
 const running = new Map();
 
-/** Save a meeting's notes and audio wherever Settings says. Safe to repeat. */
-export async function saveMeeting(meetingId) {
-  if (running.has(meetingId)) return running.get(meetingId);
+/**
+ * Save a meeting's notes and audio wherever Settings says. Safe to repeat.
+ * `asked` is a save you ask for by hand ({notes: true}, {audio: true} or
+ * both): it saves that part to Drive even where Settings or the meeting's rule
+ * leave it out, and nothing else.
+ */
+export async function saveMeeting(meetingId, asked = null) {
+  if (running.has(meetingId)) {
+    if (!asked) return running.get(meetingId);
+    await running.get(meetingId).catch(() => {}); // let the automatic save finish, then do what was asked
+  }
   const job = (async () => {
     const meeting = getMeeting(meetingId);
     if (!meeting || !meeting.ended_at) return;
     const m = { ...meeting, ...audioFields(meetingId) };
     // Settings say where; the meeting's rule says whether.
     const decision = meetingRule(meeting);
-    const wantNotes = config.get("saveNotes") && decision?.actions?.saveNotes !== false;
+    // A notes Doc you made by hand for this meeting keeps following its edits.
+    const hasDoc = !!row(meetingId).notes_doc_id;
+    let wantNotes = (config.get("saveNotes") && decision?.actions?.saveNotes !== false) || hasDoc;
     let audioTo = decision?.actions?.saveAudio === false ? "off" : config.get("saveAudio");
+    if (asked) {
+      wantNotes = !!asked.notes || (hasDoc && !!asked.audio); // an existing Doc lists the audio files
+      audioTo = asked.audio ? "drive" : "off";
+      if (!connectionStatus().drive) {
+        store(meetingId, { error: "Connect Google (with Drive access) in Settings to save to Drive." });
+        return;
+      }
+      if (asked.audio && ["recording", "transcribing"].includes(m.audioStatus)) {
+        store(meetingId, { error: "The audio is still being processed. Try again when it has finished." });
+        return;
+      }
+    }
     // Drive is the default; without Google connected, the audio just stays on this Mac.
     if (audioTo === "drive" && !connectionStatus().drive) audioTo = "off";
     if (!wantNotes && audioTo === "off") return;
-    if (["recording", "transcribing"].includes(m.audioStatus)) return; // saved again when it finishes
+    if (!asked && ["recording", "transcribing"].includes(m.audioStatus)) return; // saved again when it finishes
 
     const needsGoogle = wantNotes || audioTo === "drive";
     if (needsGoogle && !connectionStatus().drive) {
@@ -285,7 +307,10 @@ export async function saveMeeting(meetingId) {
       let audioError = null;
       // Audio fetched from Drive (recorded on another Mac) is already there.
       const fetched = db.prepare(`SELECT 1 FROM audio_tracks WHERE meeting_id = ? AND file LIKE '%.mp3'`).get(meetingId);
-      if (!fetched && audioTo !== "off" && sig && sig !== r.audio_sig) try {
+      if (asked?.audio && !sig) audioError = "Audio not saved: this meeting has no recorded audio.";
+      else if (asked?.audio && fetched) audioError = "Audio not saved: it was recorded on your other computer and is already in Drive.";
+      // Asked for by hand, the files are written again even if nothing changed.
+      if (!fetched && audioTo !== "off" && sig && (sig !== r.audio_sig || asked?.audio)) try {
         const { startMs, ...mp3s } = await exportMp3s(meetingId, finished);
         const next = {};
         if (audioTo === "drive") {
@@ -317,7 +342,7 @@ export async function saveMeeting(meetingId) {
         console.log(`[clearnote] saved audio for "${m.title}" (${Object.keys(audio).join(", ")}) to ${audioTo}`);
       } catch (err) {
         audioError = /ENOENT|ffmpeg/i.test(err.message)
-          ? "Audio not saved: this Mac needs ffmpeg. Settings › Recording › Set up on this Mac, then Save to Drive again."
+          ? "Audio not saved: this Mac needs ffmpeg. Settings › Recording › Set up on this Mac, then Save to Drive › Audio files."
           : `Audio not saved: ${err.message}`;
         console.error(`[clearnote] saving audio for ${meetingId} failed:`, err.message);
       }

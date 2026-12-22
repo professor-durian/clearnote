@@ -136,10 +136,13 @@ async function runAction(action, m) {
       const s = r.summary || {};
       if (s.tldr || s.headline) notify("Summary updated.", "success");
       else notify(s.error || s.notice || "No summary was written.", s.error ? "danger" : "warning");
-    } else if (action === "save") {
-      const r = await api(`/meetings/${m.id}/save`, { method: "POST", body: "{}" });
-      if (r.error) notify(`Not saved: ${r.error}`, "danger");
-      else notify("Saved again.", "success");
+    } else if (action === "save-notes" || action === "save-audio" || action === "save-both") {
+      const notes = action !== "save-audio";
+      const audio = action !== "save-notes";
+      const r = await api(`/meetings/${m.id}/save`, { method: "POST", body: JSON.stringify({ notes, audio }) });
+      const what = notes && audio ? "Notes and audio" : notes ? "Notes" : "Audio";
+      if (r.error) notify(/^Audio not saved/.test(r.error) && notes ? `Notes saved to Drive. ${r.error}` : `Not saved: ${r.error}`, "danger");
+      else notify(`${what} saved to Drive.`, "success");
     } else if (action === "send") {
       const r = await api(`/meetings/${m.id}/send`, { method: "POST", body: "{}" });
       if (r.ok) notify("Sent.", "success");
@@ -169,7 +172,8 @@ function actionMenu(m, { compact = true } = {}) {
       ${compact ? `<sl-menu-item value="open"><sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>Open</sl-menu-item>` : ""}
       <sl-menu-item value="retranscribe" ${hasAudio ? "" : "disabled"}><sl-icon slot="prefix" name="soundwave"></sl-icon>Transcribe the audio</sl-menu-item>
       <sl-menu-item value="summary"><sl-icon slot="prefix" name="stars"></sl-icon>Regenerate summary</sl-menu-item>
-      <sl-menu-item value="save"><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive again</sl-menu-item>
+      <sl-menu-item value="save-notes"><sl-icon slot="prefix" name="file-earmark-text"></sl-icon>Save notes to Drive</sl-menu-item>
+      <sl-menu-item value="save-audio" ${hasAudio ? "" : "disabled"}><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save audio to Drive</sl-menu-item>
       ${hookOn ? `<sl-menu-item value="send"><sl-icon slot="prefix" name="send"></sl-icon>Send to app again</sl-menu-item>` : ""}
       <sl-menu-item value="drive" ${m.saved?.notesUrl ? "" : "disabled"}><sl-icon slot="prefix" name="google"></sl-icon>Open notes in Drive</sl-menu-item>
       <sl-menu-item value="copy-notes"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy notes</sl-menu-item>
@@ -371,7 +375,7 @@ async function renderMeeting(id, tabName = "notes") {
         <div class="row">
           ${tag(`Transcript: ${st.transcript[0]}`, st.transcript[1])}
           ${tag(`Summary: ${st.summary[0]}`, st.summary[1])}
-          ${tag(m.saved?.savedAt ? `Saved to Drive ${new Date(m.saved.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : m.saved?.error ? "Drive: error" : "Not saved", st.drive[1])}
+          ${tag(m.saved?.savedAt ? `${savedWhat(m.saved)} ${new Date(m.saved.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : m.saved?.error ? "Drive: error" : "Not saved", st.drive[1])}
           ${m.calendarEvent ? tag(`Calendar: ${m.calendarEvent.title}`) : ""}
           ${m.tags.map((t) => `<a href="#/tag/${encodeURIComponent(t)}">${tag(t)}</a>`).join("")}
         </div>
@@ -388,7 +392,14 @@ async function renderMeeting(id, tabName = "notes") {
           </sl-menu>
         </sl-dropdown>
         <sl-button data-act="summary"><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>
-        <sl-button data-act="save"><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive again</sl-button>
+        <sl-dropdown placement="bottom-start" hoist id="savemenu">
+          <sl-button slot="trigger" caret><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive</sl-button>
+          <sl-menu>
+            <sl-menu-item value="save-notes">Notes Doc</sl-menu-item>
+            <sl-menu-item value="save-audio" ${hasAudio ? "" : "disabled"}>Audio files</sl-menu-item>
+            <sl-menu-item value="save-both" ${hasAudio ? "" : "disabled"}>Both</sl-menu-item>
+          </sl-menu>
+        </sl-dropdown>
         ${m.linked ? `<sl-button href="${esc(m.linked.url)}" target="_blank" rel="noreferrer"><sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>Open in ${esc(m.linked.name || new URL(m.linked.url).hostname)}</sl-button>` : ""}
         <sl-dropdown placement="bottom-end" hoist id="more">
           <sl-icon-button slot="trigger" name="three-dots" label="More actions"></sl-icon-button>
@@ -517,6 +528,15 @@ function notesPanel(m) {
       }
     </aside>
   </div>`;
+}
+
+/** What of a capture is saved, in words: the notes Doc, the audio files, or both. */
+function savedWhat(saved) {
+  const audio = Object.values(saved.audio || {});
+  const inDrive = audio.some((a) => a.url);
+  const parts = [saved.notesUrl ? "notes" : "", audio.length ? "audio" : ""].filter(Boolean);
+  if (!parts.length) return "Saved";
+  return `${parts.join(" and ")[0].toUpperCase()}${parts.join(" and ").slice(1)} saved ${saved.notesUrl || inDrive ? "to Drive" : "on this Mac"}`;
 }
 
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -688,6 +708,7 @@ function wireMeeting(m) {
     renderMeeting(m.id, "notes");
   });
   document.getElementById("copymenu").addEventListener("sl-select", (e) => copyFrom(m, e.detail.item.value).catch((err) => notify(err.message, "danger")));
+  document.getElementById("savemenu").addEventListener("sl-select", (e) => runAction(e.detail.item.value, m));
   document.getElementById("more").addEventListener("sl-select", async (e) => {
     const v = e.detail.item.value;
     if (v === "copy") {
