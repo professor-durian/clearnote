@@ -75,7 +75,8 @@
           this._track(state, "mic", mic);
           state.mic = true;
         } catch (err) {
-          CN.log?.(`mic not available, recording the call only: ${err.message}`);
+          state.micError = `${err.name}: ${err.message}`;
+          CN.log?.(`mic not available, recording the call only: ${state.micError}`);
         }
       }
       return { ok: true, mic: state.mic };

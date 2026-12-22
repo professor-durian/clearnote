@@ -5,6 +5,7 @@
     <title>ClearNote settings</title>
     <style>
       :root { color-scheme: dark; }
+      [hidden] { display: none !important; }
       body { max-width: 520px; margin: 32px auto; padding: 0 16px;
         font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
         background: #11161d; color: #e6edf3; }
@@ -17,7 +18,16 @@
       button, a.btn { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 8px; border: 1px solid #2f7cf6;
         background: #2f7cf6; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
       button.ghost { background: #1a222c; border-color: #2a3340; color: #d7e0ea; }
-      #saved, #micState { margin-left: 10px; color: #3ddc84; font-size: 12.5px; }
+      #saved { margin-left: 10px; color: #3ddc84; font-size: 12.5px; }
+      #micState { margin: 6px 0 10px; font-weight: 600; }
+      #micState.ok { color: #3ddc84; } #micState.bad { color: #ff8f8f; }
+      #micHelp { color: #c9d3de; font-size: 13px; margin: 0 0 10px; }
+      select { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border-radius: 8px;
+        border: 1px solid #2a3340; background: #0e131a; color: #e6edf3; }
+      .meter { height: 10px; border-radius: 5px; background: #0e131a; border: 1px solid #2a3340; overflow: hidden; margin: 12px 0 4px; }
+      #micBar { height: 100%; width: 0; background: #8b97a6; transition: width 80ms linear; }
+      #micHeard { font-size: 13px; }
+      audio { width: 100%; margin-top: 10px; }
       .card { border: 1px solid #2a3340; border-radius: 12px; padding: 14px 16px; margin: 16px 0; background: #161c25; }
     </style>
   </head>
@@ -30,9 +40,24 @@
       <a class="btn" id="openDashboard" href="#" target="_blank" rel="noreferrer">Open Settings</a>
     </div>
 
-    <h2>Microphone</h2>
-    <p class="hint">Needed only to record your own voice alongside the call. Chrome asks once.</p>
-    <button type="button" class="ghost" id="allowMic">Allow microphone</button><span id="micState"></span>
+    <h2 id="mic">Microphone</h2>
+    <p class="hint">Records your own voice alongside a call. Check it here before a call: the bar moves when ClearNote hears you.</p>
+    <div class="card">
+      <p id="micState">Checking…</p>
+      <p id="micHelp" hidden></p>
+      <p id="micButtons">
+        <button type="button" id="allowMic" hidden>Allow microphone</button>
+        <button type="button" class="ghost" id="chromeMic" hidden>Open Chrome's microphone settings</button>
+      </p>
+      <div id="micCheck" hidden>
+        <label for="micDevice">Microphone to record</label>
+        <select id="micDevice"></select>
+        <div class="meter"><div id="micBar"></div></div>
+        <p id="micHeard">Say something…</p>
+        <p><button type="button" class="ghost" id="micTest">Record 5 seconds and play it back</button></p>
+        <audio id="micPlay" controls hidden></audio>
+      </div>
+    </div>
 
     <h2>Connection</h2>
     <label for="serverUrl">Server address</label>

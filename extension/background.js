@@ -124,9 +124,13 @@ async function badge() {
   }[state];
   await setIconState(state);
   // A small grey count only when lines are waiting to sync; never a REC badge.
-  await chrome.action.setBadgeBackgroundColor({ color: "#52525b" });
-  await chrome.action.setBadgeText({ text: q.length ? String(Math.min(q.length, 99)) : "" });
-  await chrome.action.setTitle({ title: q.length ? `${title} · ${q.length} waiting to sync` : title });
+  // The one other badge: recording, but your microphone isn't part of it.
+  const noMic = !!rec && rec.micWanted && !rec.mic;
+  await chrome.action.setBadgeBackgroundColor({ color: noMic ? "#b45309" : "#52525b" });
+  await chrome.action.setBadgeText({ text: noMic ? "!" : q.length ? String(Math.min(q.length, 99)) : "" });
+  await chrome.action.setTitle({
+    title: noMic ? "ClearNote: recording WITHOUT your microphone. Click to fix." : q.length ? `${title} · ${q.length} waiting to sync` : title,
+  });
 }
 
 /**
@@ -523,10 +527,15 @@ async function startRecordingInner(tabId, streamId) {
       token: s.token,
       myName: s.displayName || "",
       withMic: s.recordMic !== false,
+      micLabel: (await chrome.storage.local.get("micLabel")).micLabel || "",
     },
   });
   if (!res?.ok) return { ok: false, error: res?.error || "Could not start recording." };
-  await chrome.storage.session.set({ [REC_KEY]: { tabId, sessionId: session.sessionId, mic: res.mic, at: Date.now() } });
+  if (s.recordMic !== false && !res.mic) remoteLog(`recording WITHOUT your microphone: ${res.micError || "unknown reason"}`, "error");
+  else if (res.mic) remoteLog(`microphone in use: ${res.micDevice || "default"}`);
+  await chrome.storage.session.set({
+    [REC_KEY]: { tabId, sessionId: session.sessionId, mic: res.mic, micWanted: s.recordMic !== false, micError: res.micError || null, at: Date.now() },
+  });
   notifyTab(tabId, true, { mic: res.mic });
   await badge();
   return { ok: true, mic: res.mic };

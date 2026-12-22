@@ -46,7 +46,40 @@ function startTrack(state, track, stream) {
   state.tracks.push({ track, mr, stream });
 }
 
-async function start({ streamId, sessionId, startedAt, serverUrl, token, myName, withMic }) {
+/** The microphone chosen on the settings page, by name; the default one otherwise. */
+async function micConstraints(label) {
+  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (!label) return base;
+  try {
+    const d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === "audioinput" && x.label === label);
+    if (d) return { ...base, deviceId: { exact: d.deviceId } };
+  } catch {
+    /* use the default */
+  }
+  return base;
+}
+
+/** Whether the mic is picking anything up, so a silent one can be flagged. */
+function watchMic(state, mic) {
+  const an = state.ctx.createAnalyser();
+  an.fftSize = 1024;
+  state.ctx.createMediaStreamSource(mic).connect(an); // not to the speakers
+  const buf = new Float32Array(an.fftSize);
+  state.micHeardAt = 0;
+  state.micTimer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    if (Math.sqrt(sum / buf.length) > 0.01) state.micHeardAt = Date.now();
+  }, 250);
+}
+
+async function level() {
+  if (!rec) return { ok: false };
+  return { ok: true, mic: rec.mic, micError: rec.micError || null, heardAt: rec.micHeardAt || 0, device: rec.micDevice || "" };
+}
+
+async function start({ streamId, sessionId, startedAt, serverUrl, token, myName, withMic, micLabel }) {
   if (rec) return { ok: false, error: "already recording" };
   const state = { sessionId, startedAt, serverUrl, token, myName, tracks: [], seq: {}, chain: {}, offsetMs: {}, mic: false };
 
@@ -63,17 +96,18 @@ async function start({ streamId, sessionId, startedAt, serverUrl, token, myName,
 
   if (withMic) {
     try {
-      const mic = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: await micConstraints(micLabel) });
       startTrack(state, "mic", mic);
       state.mic = true;
+      state.micDevice = mic.getAudioTracks()[0]?.label || "";
+      watchMic(state, mic);
     } catch (err) {
+      state.micError = `${err.name}: ${err.message}`;
       console.warn("[ClearNote] mic not available, recording the tab only:", err.message);
     }
   }
   rec = state;
-  return { ok: true, mic: state.mic };
+  return { ok: true, mic: state.mic, micError: state.micError || null, micDevice: state.micDevice || "" };
 }
 
 async function stop(arg = "stopped") {
@@ -81,6 +115,7 @@ async function stop(arg = "stopped") {
   const state = rec;
   if (!state) return { ok: true };
   rec = null;
+  clearInterval(state.micTimer);
   const endMs = Date.now() - state.startedAt;
   await Promise.all(
     state.tracks.map(
@@ -116,7 +151,7 @@ async function stop(arg = "stopped") {
 
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
   if (msg?.target !== "offscreen") return false;
-  const fn = msg.type === "start" ? start : msg.type === "stop" ? stop : null;
+  const fn = msg.type === "start" ? start : msg.type === "stop" ? stop : msg.type === "level" ? level : null;
   if (!fn) return false;
   fn(msg.payload || {})
     .then(respond)

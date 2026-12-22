@@ -81,6 +81,7 @@ async function waitForSession(ms = 20000) {
 function showRecording(rec) {
   $("recbox").hidden = false;
   $("rectext").textContent = rec.mic ? "Recording this tab and your mic" : "Recording this tab";
+  recMic(rec);
   clearInterval(clockTimer);
   const tick = () => {
     const s = Math.max(0, Math.round((Date.now() - (rec.at || Date.now())) / 1000));
@@ -90,7 +91,42 @@ function showRecording(rec) {
   clockTimer = setInterval(tick, 1000);
 }
 
+const openMicCheck = (e) => {
+  e?.preventDefault();
+  chrome.tabs.create({ url: chrome.runtime.getURL("ui/options.html#mic") });
+};
+
+/** While recording: say whether your microphone is part of it and being heard. */
+let micPoll = null;
+function recMic(rec) {
+  const el = $("recMic");
+  clearInterval(micPoll);
+  if (settings.recordMic === false || rec.page) return void (el.hidden = true);
+  el.hidden = false;
+  const link = ` <a href="#" id="recMicFix">Check microphone</a>`;
+  const paint = (html) => {
+    el.innerHTML = html;
+    const a = document.getElementById("recMicFix");
+    if (a) a.onclick = openMicCheck;
+  };
+  if (!rec.mic) {
+    return paint(`Your microphone is NOT being recorded${/NotAllowed/.test(rec.micError || "") ? " (not allowed in Chrome)" : ""}. Allow it, then stop and start the recording.${link}`);
+  }
+  const ask = async () => {
+    const r = await chrome.runtime.sendMessage({ target: "offscreen", type: "level" }).catch(() => null);
+    if (!r?.ok) return;
+    const ago = r.heardAt ? Date.now() - r.heardAt : Infinity;
+    if (ago < 3000) paint(`Your mic: hearing you.`);
+    else if (r.heardAt) paint(`Your mic: quiet for ${Math.round(ago / 1000)}s.`);
+    else paint(`Your mic: no sound yet${r.device ? ` from “${r.device}”` : ""}. If you've spoken, it's the wrong microphone.${link}`);
+  };
+  ask();
+  micPoll = setInterval(ask, 1000);
+}
+
 async function render() {
+  $("recMic").hidden = true;
+  clearInterval(micPoll);
   $("choices").innerHTML = "";
   $("go").hidden = true;
   $("recbox").hidden = true;
@@ -241,7 +277,11 @@ async function micNotice() {
   } catch {
     return;
   }
-  if (state === "granted") return;
+  if (state === "granted") {
+    $("micOk").hidden = false;
+    $("checkMic").onclick = openMicCheck;
+    return;
+  }
   $("micNote").hidden = false;
   $("allowMic").onclick = (e) => {
     e.preventDefault();
