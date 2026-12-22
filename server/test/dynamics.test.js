@@ -67,3 +67,49 @@ test("a Zoom call where you never appear is marked uncertain and left out of a p
   assert.equal(Math.round(d.summary.share * 100), 50);
   assert.equal(d.perCall[shaky].confidence, "low");
 });
+
+test("a call recorded with captions off: the one other invitee is named from the calendar", async () => {
+  const { nameCallSpeaker } = await import("../names.js");
+  const { linkMeetingToEvent } = await import("../db.js");
+  const id = openMeeting({ meetingKey: "host-1", platform: "google_meet", platformLabel: "Google Meet", title: "Pat / Scott", url: "", startedAt: Date.now() });
+  closeMeeting(id, { endedAt: Date.now() + 60_000, speakers: [] });
+  db.prepare(`INSERT INTO calendar_events (id, calendar_id, title, start_at, end_at, synced_at) VALUES ('ev-host', 'primary', 'Pat / Scott', 0, 1, 1)`).run();
+  db.prepare(`INSERT INTO event_attendees (event_id, email, name, organizer, response) VALUES ('ev-host', 'pat.lindqvist@example.com', NULL, 0, 'accepted')`).run();
+  linkMeetingToEvent(id, "ev-host", { confidence: "high", matchedBy: "link" });
+  people.syncMeetingPeople(id); // the invitee becomes a person, named from a later call
+  const pat = people.listPeople().find((p) => p.email === "pat.lindqvist@example.com");
+  people.updatePerson(pat.id, { name: "Pat Lindqvist" });
+  const lines = [
+    { speaker: "Speaker", text: "Can you make the twenty ninth?", startMs: 0, endMs: 2000, source: "audio" },
+    { speaker: "Scott", text: "Yes I can make that work for sure.", startMs: 2000, endMs: 5000, source: "audio" },
+  ];
+  assert.equal(nameCallSpeaker(id, lines), "Pat Lindqvist");
+  assert.equal(lines[0].speaker, "Pat Lindqvist");
+  assert.equal(lines[0].inferred, false);
+  db.prepare(`UPDATE meetings SET merged_json = ? WHERE id = ?`).run(JSON.stringify(lines), id);
+  people.syncMeetingPeople(id);
+  assert.equal(people.getPerson(pat.id).meetings.find((m) => m.id === id).spoke, 1, "counts as having spoken");
+  const d = dyn.meetingDynamics(id);
+  assert.deepEqual(d.speakers.map((s) => s.speaker).sort(), ["Pat Lindqvist", "Scott"]);
+  assert.equal(d.fromAudio, true);
+});
+
+test("captions off with several others: their voices are counted together, not named", async () => {
+  const { nameCallSpeaker } = await import("../names.js");
+  const { linkMeetingToEvent } = await import("../db.js");
+  const id = openMeeting({ meetingKey: "host-2", platform: "google_meet", platformLabel: "Google Meet", title: "Team", url: "", startedAt: Date.now() });
+  closeMeeting(id, { endedAt: Date.now() + 60_000, speakers: [] });
+  db.prepare(`INSERT INTO calendar_events (id, calendar_id, title, start_at, end_at, synced_at) VALUES ('ev-team', 'primary', 'Team', 0, 1, 1)`).run();
+  for (const e of ["a@example.com", "b@example.com"]) db.prepare(`INSERT INTO event_attendees (event_id, email, name, organizer, response) VALUES ('ev-team', ?, NULL, 0, 'accepted')`).run(e);
+  linkMeetingToEvent(id, "ev-team", { confidence: "high", matchedBy: "link" });
+  const lines = [
+    { speaker: "Speaker", text: "one two three", startMs: 0, endMs: 1000, source: "audio" },
+    { speaker: "Scott", text: "one", startMs: 1000, endMs: 2000, source: "audio" },
+  ];
+  assert.equal(nameCallSpeaker(id, lines), null);
+  assert.equal(lines[0].speaker, "Speaker");
+  db.prepare(`UPDATE meetings SET merged_json = ? WHERE id = ?`).run(JSON.stringify(lines), id);
+  const d = dyn.meetingDynamics(id);
+  assert.equal(d.grouped, true);
+  assert.equal(Math.round(d.speakers.find((s) => s.speaker === "Everyone else").share * 100), 75);
+});

@@ -5,6 +5,50 @@
 
 import { db } from "./db.js";
 import * as config from "./config.js";
+import { isSelf } from "./people.js";
+
+/**
+ * A call recorded with captions off (a call you host, say) has no speaker
+ * names: your microphone is you, and the call's sound is just "Speaker". When
+ * the calendar says there was exactly one other person, that voice is theirs.
+ * Renames those lines in place and records who spoke; returns the name used.
+ * With several other invitees the voices can't be told apart, so they stay.
+ */
+export function nameCallSpeaker(meetingId, lines) {
+  if (!lines.some((l) => l.speaker === "Speaker")) return null;
+  const mine = (s) => isSelf(s) || /^you$/i.test(s) || s === config.get("displayName");
+  const m = db.prepare(`SELECT calendar_event_id FROM meetings WHERE id = ?`).get(meetingId);
+  let name = null;
+  // Only when nobody else was named: a named speaker means captions were on.
+  if (m?.calendar_event_id && !lines.some((l) => l.speaker !== "Speaker" && !mine(l.speaker))) {
+    const others = db
+      .prepare(`SELECT email, name, response FROM event_attendees WHERE event_id = ?`)
+      .all(m.calendar_event_id)
+      .filter((a) => !isSelf(a.name, a.email) && a.response !== "declined" && !/resource\.calendar\.google\.com$/i.test(a.email || ""));
+    if (others.length === 1) {
+      const a = others[0];
+      let known = null;
+      try {
+        known = a.email ? db.prepare(`SELECT name FROM people WHERE lower(email) = lower(?)`).get(a.email)?.name : null;
+      } catch {
+        /* People not set up yet */
+      }
+      name = (known || a.name || "").replace(/\s+-\s+.*$/, "").trim() || null;
+      if (name && /@/.test(name)) name = null;
+    }
+  }
+  if (name) {
+    for (const l of lines) {
+      if (l.speaker !== "Speaker") continue;
+      l.speaker = name;
+      l.inferred = false; // the only other person on the call: not a guess
+    }
+  }
+  // Who spoke, for the People panel: captions would normally have supplied it.
+  const add = db.prepare(`INSERT OR IGNORE INTO participants (meeting_id, name) VALUES (?, ?)`);
+  for (const s of new Set(lines.map((l) => l.speaker))) if (s && s !== "Speaker" && !/^unknown/i.test(s)) add.run(meetingId, s);
+  return name;
+}
 
 /** Full names connected to a call: invitees, speakers, linked people, you. */
 export function namesForMeeting(meetingId) {

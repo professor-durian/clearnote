@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { db, resolveMeetingId, getSegments } from "./db.js";
 import { merge } from "./merge.js";
 import { transcribeFile, transcriptionStatus } from "./transcribe.js";
-import { namesForMeeting, companiesForMeeting, transcriberPrompt, fixNames, tidyCase } from "./names.js";
+import { namesForMeeting, companiesForMeeting, transcriberPrompt, fixNames, tidyCase, nameCallSpeaker } from "./names.js";
 import { voicesReady, voiceTurns } from "./voices.js";
 import { saveInterruptions } from "./dynamics.js";
 import { MODEL_MB, brewPath, ensureVoiceModels, runSetup, setupState } from "./setup.js";
@@ -227,6 +227,7 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       myName,
       voiceTurns: voiceTurnsMs,
     });
+    if (!captions.length) nameCallSpeaker(meetingId, result.lines); // captions off: the calendar says whose voice it is
     const names = namesForMeeting(meetingId);
     for (const l of result.lines) l.text = tidyCase(fixNames(l.text, names));
     saveInterruptions(meetingId, result.lines, voiceTurnsMs); // who cut in on whom, from the voice turns
@@ -355,6 +356,23 @@ export function deleteAudio(meetingId) {
 /** On boot: finish anything a crash or restart interrupted. */
 export function resumePending() {
   if (transcriptionStatus().ready) ensureVoiceModels().catch(() => {});
+  // Calls recorded without captions before the other voice was named from the calendar.
+  for (const r of db
+    .prepare(
+      `SELECT m.id, m.merged_json FROM meetings m
+        WHERE m.merged_json LIKE '%"speaker":"Speaker"%' AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.meeting_id = m.id)`,
+    )
+    .all()) {
+    try {
+      const lines = JSON.parse(r.merged_json);
+      const had = db.prepare(`SELECT COUNT(*) n FROM participants WHERE meeting_id = ?`).get(r.id).n;
+      const name = nameCallSpeaker(r.id, lines);
+      if (name) db.prepare(`UPDATE meetings SET merged_json = ? WHERE id = ?`).run(JSON.stringify(lines), r.id);
+      if (name || !had) setTimeout(() => onDone(r.id), 3000); // People, the saved notes and sync follow
+    } catch (err) {
+      console.warn(`[clearnote] couldn't name the speaker for ${r.id}: ${err.message}`);
+    }
+  }
   // Calls whose voices were grouped before interruptions were counted.
   for (const r of db
     .prepare(

@@ -81,7 +81,13 @@ export function saveInterruptions(meetingId, lines, voiceTurns) {
 export function meetingDynamics(meetingId) {
   const m = db.prepare(`SELECT platform, merged_json IS NOT NULL AS enhanced, interruptions_json FROM meetings WHERE id = ?`).get(meetingId);
   if (!m) return null;
-  const lines = linesOf(meetingId);
+  let lines = linesOf(meetingId);
+  // Captions off and several other people: their voices arrive as one
+  // unnamed "Speaker". Count them together rather than not at all.
+  const me = config.get("displayName");
+  const mine = (s) => isSelf(s) || (!!me && (norm(s) === norm(me) || norm(s).startsWith(`${norm(me)} `)));
+  const grouped = lines.some((l) => l.speaker === "Speaker") && !lines.some((l) => !unknown(l.speaker) && !mine(l.speaker));
+  if (grouped) lines = lines.map((l) => (l.speaker === "Speaker" ? { ...l, speaker: "Everyone else" } : l));
   const by = new Map();
   let total = 0;
   let unknownWords = 0;
@@ -104,13 +110,12 @@ export function meetingDynamics(meetingId) {
   }
   if (!total || by.size < 2) return null;
   const cuts = m.interruptions_json ? JSON.parse(m.interruptions_json) : null;
-  const me = config.get("displayName");
   const speakers = [...by.values()]
     .map((s) => ({
       ...s,
       share: s.words / total,
       // "Scott" in Settings also covers "Scott Pressimone" in a transcript.
-      self: isSelf(s.speaker) || (!!me && (norm(s.speaker) === norm(me) || norm(s.speaker).startsWith(`${norm(me)} `))),
+      self: mine(s.speaker),
       cutIn: cuts ? cuts[s.speaker]?.made || 0 : null,
       wasCutIn: cuts ? cuts[s.speaker]?.received || 0 : null,
     }))
@@ -133,7 +138,8 @@ export function meetingDynamics(meetingId) {
     confidence = "high";
   }
   if (m.enhanced && !hasMic && confidence !== "low") notes.push("Your microphone wasn't recorded, so your own share may be understated.");
-  return { speakers, totalWords: total, confidence, notes, interruptionsMeasured: !!cuts };
+  if (grouped) notes.push("Captions were off, so the other voices on the call are counted together.");
+  return { speakers, totalWords: total, confidence, notes, interruptionsMeasured: !!cuts, fromAudio: !!m.enhanced, grouped };
 }
 
 /**

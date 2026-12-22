@@ -189,6 +189,11 @@ registerAudioRoutes(app, { requireToken, wrap });
 onAudioDone((id) => {
   const m = db.prepare(`SELECT status, merged_json FROM meetings WHERE id = ?`).get(id);
   const hasCaptions = db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(id);
+  try {
+    people.syncMeetingPeople(id); // speakers named from the audio count as having spoken
+  } catch (err) {
+    console.warn(`[clearnote] people sync failed: ${err.message}`);
+  }
   if (m && m.merged_json && !hasCaptions && m.status !== "ready") summarize(id).catch(() => {});
   else scheduleSave(id, 1000);
 });
@@ -729,6 +734,7 @@ app.get(
       aiUsage: meetingUsage(m.id),
       linked: linkedRecord(m.id),
       dynamics: meetingDynamics(m.id),
+      hasCaptions: !!db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(m.id),
     });
   }),
 );

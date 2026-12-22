@@ -500,7 +500,7 @@ function notesPanel(m) {
         ${people.length ? people.map((p) => `<div>${esc(p)}</div>`).join("") : `<p class="muted" style="margin:0">No speakers captured.</p>`}
         ${
           m.silentInvitees?.length
-            ? `<p class="muted small" style="margin:10px 0 0">Invited, not heard from: ${esc(
+            ? `<p class="muted small" style="margin:10px 0 0">${m.hasCaptions ? "Invited, not heard from" : "Invited"}: ${esc(
                 m.silentInvitees.map((p) => `${p.name || p.email}${p.response === "declined" ? " (declined)" : ""}`).join(", "),
               )}</p>`
             : ""
@@ -531,7 +531,9 @@ function talkPanel(m) {
       ? "Speaker names on this call are uncertain, so treat these as rough."
       : d.interruptionsMeasured
         ? "Counted from the audio transcript and the voices."
-        : "Counted from the captions. Interruptions need recorded audio.";
+        : d.fromAudio
+          ? "Counted from the audio transcript."
+          : "Counted from the captions. Interruptions need recorded audio.";
   return `<section class="panel">
     <h2>Who spoke</h2>
     ${d.speakers
