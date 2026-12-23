@@ -509,6 +509,8 @@ async function renderMeeting(id, tabName = "notes") {
           ${tag(`Summary: ${st.summary[0]}`, st.summary[1])}
           ${tag(m.saved?.savedAt ? `${savedWhat(m.saved)} ${new Date(m.saved.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : m.saved?.error ? "Drive: error" : m.gemini?.url ? "Gemini's notes in Drive" : "Not saved", st.drive[1])}
           ${m.calendarEvent ? tag(`Calendar: ${m.calendarEvent.title}`) : ""}
+          ${m.series ? `<a href="#/meetings/${m.series.id}" title="See every ${esc(m.series.name)}">${tag(`Meeting: ${m.series.name}`)}</a>` : ""}
+          ${["google_meet", "zoom", "teams"].includes(m.platform) ? `<a href="#" id="mseries" class="small">${m.series ? "change" : "Add to a meeting"}</a>` : ""}
           ${m.tags.map((t) => `<a href="#/tag/${encodeURIComponent(t)}">${tag(t)}</a>`).join("")}
         </div>
         ${m.saved?.error ? `<sl-alert variant="danger" open style="margin-top:10px"><sl-icon slot="icon" name="exclamation-octagon"></sl-icon>Not saved to Drive: ${esc(m.saved.error)}</sl-alert>` : ""}
@@ -954,6 +956,10 @@ function wireMeeting(m) {
   }
 
   const chat = document.getElementById("chat");
+  document.getElementById("mseries")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    pickSeries(m);
+  });
   const form = document.getElementById("askf");
   const history = [];
   form.addEventListener("submit", async (e) => {
@@ -969,6 +975,223 @@ function wireMeeting(m) {
       const { text } = await api(`/meetings/${m.id}/ask`, { method: "POST", body: JSON.stringify({ question: q, history }) });
       thinking.textContent = text;
       history.push({ role: "user", content: q }, { role: "assistant", content: text });
+    } catch (err) {
+      thinking.textContent = err.message;
+      thinking.classList.add("err");
+    }
+  });
+}
+
+// ------------------------------------------------------------------ meetings
+
+const mins = (ms) => {
+  if (!ms) return "";
+  const n = Math.max(1, Math.round(ms / 60000));
+  return n < 60 ? `${n} min` : `${Math.floor(n / 60)} h ${n % 60} min`;
+};
+const dayOf = (t) => new Date(t).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+/** Choose which meeting a capture belongs to: one of yours, a new one, or none. */
+async function pickSeries(m) {
+  const all = await api("/series");
+  const dlg = document.createElement("sl-dialog");
+  dlg.label = "Which meeting is this capture part of?";
+  dlg.innerHTML = `
+    <p class="muted" style="margin-top:0">A meeting groups the calls that repeat, so you can see their history together. This capture stays where you put it.</p>
+    <sl-select id="spick" label="Meeting" hoist value="${m.series ? m.series.id : "none"}">
+      <sl-option value="none">None: a one-off call</sl-option>
+      <sl-option value="new">A new meeting, starting with this capture</sl-option>
+      ${all.map((x) => `<sl-option value="${x.id}">${esc(x.name)} (${x.count})</sl-option>`).join("")}
+    </sl-select>
+    <sl-button slot="footer" id="scancel">Cancel</sl-button>
+    <sl-button slot="footer" variant="primary" id="sgo">Save</sl-button>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener("sl-after-hide", (e) => e.target === dlg && dlg.remove());
+  dlg.querySelector("#scancel").onclick = () => dlg.hide();
+  dlg.querySelector("#sgo").onclick = async () => {
+    const v = dlg.querySelector("#spick").value;
+    await api(`/meetings/${m.id}/series`, { method: "POST", body: JSON.stringify({ seriesId: v === "none" ? null : v === "new" ? "new" : Number(v) }) });
+    dlg.hide();
+    notify("Saved.", "success");
+    route();
+  };
+  await customElements.whenDefined("sl-dialog");
+  dlg.show();
+}
+
+async function renderSeriesList() {
+  view.innerHTML = loading("Loading meetings…");
+  const list = await api("/series");
+  if (!list.length) {
+    view.innerHTML = `<h1>Meetings</h1><div class="empty"><b>No recurring meetings yet.</b><br/>A meeting appears here once a call with the same name
+      has been captured twice, or the calendar says it repeats. One-off calls stay in Captures.</div>`;
+    return;
+  }
+  const total = list.reduce((n, x) => n + x.count, 0);
+  view.innerHTML = `
+    <div class="row" style="align-items:flex-end;margin-bottom:16px">
+      <div style="flex:1 1 300px">
+        <h1>Meetings</h1>
+        <p class="sub" style="margin:0">${list.length} recurring meetings covering ${total} captures. One-off calls stay in Captures.</p>
+      </div>
+      <sl-input id="sfind" size="small" placeholder="Find a meeting…" clearable style="width:220px"><sl-icon name="search" slot="prefix"></sl-icon></sl-input>
+    </div>
+    <div class="tablebox">
+      <table class="meetings">
+        <colgroup><col style="width:26%"><col style="width:9%"><col style="width:15%"><col style="width:15%"><col style="width:10%"><col></colgroup>
+        <thead><tr><th>Meeting</th><th>Held</th><th>Last</th><th>First</th><th>Usual length</th><th>Usually there</th></tr></thead>
+        <tbody>
+          ${list
+            .map(
+              (x) => `<tr data-find="${esc(`${x.name} ${x.titles.join(" ")} ${x.people.map((p) => p.name).join(" ")}`.toLowerCase())}">
+                <td><a class="mtitle" href="#/meetings/${x.id}" title="${esc(x.name)}">${esc(x.name)}</a></td>
+                <td>${x.count}</td>
+                <td>${dayOf(x.last)}</td>
+                <td>${dayOf(x.first)}</td>
+                <td>${mins(x.avgLengthMs) || `<span class="muted">not timed</span>`}</td>
+                <td title="${esc(x.people.map((p) => p.name).join(", "))}">${esc(x.people.map((p) => p.name).join(", ")) || `<span class="muted">not recorded</span>`}</td>
+              </tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+  document.getElementById("sfind").addEventListener("sl-input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    for (const tr of view.querySelectorAll("tbody tr")) tr.hidden = q && !tr.dataset.find.includes(q);
+  });
+}
+
+async function renderSeries(id) {
+  view.innerHTML = loading("Loading meeting…");
+  const [s, all] = await Promise.all([api(`/series/${id}`), api("/series")]);
+  const others = all.filter((x) => x.id !== s.id);
+  view.innerHTML = `
+    <a href="#/meetings" class="small">← Meetings</a>
+    <div class="mhead">
+      <div style="flex:1 1 320px">
+        <input class="title" id="sname" value="${esc(s.name)}" aria-label="Meeting name" style="width:100%" />
+        <p class="sub" style="margin:4px 0 0">Held ${s.count} times, ${dayOf(s.first)} to ${dayOf(s.last)}${s.avgLengthMs ? ` · usually ${mins(s.avgLengthMs)}${s.timed < s.count ? ` (from the ${s.timed} with a known length)` : ""}` : ""}</p>
+        ${s.titles.length > 1 ? `<p class="muted small" style="margin:4px 0 0">Captured under: ${s.titles.map(esc).join(" · ")}</p>` : ""}
+      </div>
+      <div class="row">
+        <sl-button id="smerge" ${others.length ? "" : "disabled"}><sl-icon slot="prefix" name="union"></sl-icon>Merge into…</sl-button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="stack">
+        <section class="panel stack" id="chat">
+          <h2 style="margin:0">Ask about this meeting</h2>
+          <p class="muted small" style="margin:0">Answered from these ${s.count} captures only: their dates, people, summaries and the transcript lines that match your question. Each question uses your AI credits.</p>
+          ${
+            s.aiConfigured
+              ? `<form id="saskf" class="row" style="gap:8px">
+                   <sl-input name="q" placeholder="When did we last talk about pricing?" style="flex:1" aria-label="Ask about this meeting"></sl-input>
+                   <sl-button type="submit" variant="primary">Ask</sl-button>
+                 </form>`
+              : `<p class="muted small" style="margin:0">Add an AI key in <a href="#/settings/ai">Settings › AI summaries</a> to ask questions.</p>`
+          }
+        </section>
+        <section>
+          <h2>History</h2>
+          <div class="tablebox">
+            <table class="meetings">
+              <colgroup><col style="width:21%"><col style="width:11%"><col style="width:26%"><col><col style="width:44px"></colgroup>
+              <thead><tr><th>When</th><th>Length</th><th>People</th><th>What it covered</th><th></th></tr></thead>
+              <tbody>
+                ${s.captures
+                  .map(
+                    (c) => `<tr>
+                      <td><a class="mtitle" href="#/m/${c.id}" title="${esc(c.title)}">${dayOf(c.started_at)}</a></td>
+                      <td>${mins(c.lengthMs) || `<span class="muted">–</span>`}</td>
+                      <td title="${esc(c.people.map((p) => p.name).join(", "))}">${esc(c.people.map((p) => p.name).join(", ")) || `<span class="muted">not recorded</span>`}</td>
+                      <td class="muted" title="${esc(c.about)}">${esc(c.about)}${c.title !== s.name ? ` <span class="pill pill-neutral">${esc(c.title)}</span>` : ""}</td>
+                      <td class="act"><button type="button" class="dots" data-out="${esc(c.id)}" title="Take this capture out of ${esc(s.name)}" aria-label="Take the ${dayOf(c.started_at)} capture out of this meeting">×</button></td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <aside class="stack">
+        <section class="panel">
+          <h2>Who comes</h2>
+          ${
+            s.people.length
+              ? `<table class="plain small" style="width:100%">
+                   <thead><tr><th style="text-align:left">Person</th><th style="text-align:right">Came to</th><th style="text-align:right">Last</th></tr></thead>
+                   <tbody>${s.people
+                     .map(
+                       (p) => `<tr><td><a href="#/people/${p.id}">${esc(p.name)}</a></td><td style="text-align:right">${p.count} of ${s.count}</td>
+                         <td style="text-align:right" class="muted">${new Date(p.last).toLocaleDateString([], { day: "numeric", month: "short", year: "2-digit" })}</td></tr>`,
+                     )
+                     .join("")}</tbody>
+                 </table>`
+              : `<p class="muted small" style="margin:0">No people recorded on these captures.</p>`
+          }
+        </section>
+      </aside>
+    </div>
+
+    <sl-dialog label="Merge ${esc(s.name)} into…" id="smergeDlg">
+      <p class="muted" style="margin-top:0">Use this when a meeting was renamed, so its old and new names are one history.
+        These ${s.count} captures move to the meeting you pick, and later captures under either name land there too.</p>
+      <sl-select id="smergeInto" label="Merge into" placeholder="Choose a meeting" hoist>
+        ${others.map((o) => `<sl-option value="${o.id}">${esc(o.name)} (${o.count})</sl-option>`).join("")}
+      </sl-select>
+      <sl-button slot="footer" id="smergeCancel">Cancel</sl-button>
+      <sl-button slot="footer" variant="primary" id="smergeGo">Merge</sl-button>
+    </sl-dialog>`;
+
+  const name = document.getElementById("sname");
+  name.onchange = async () => {
+    if (!name.value.trim()) return void (name.value = s.name);
+    await api(`/series/${s.id}`, { method: "PATCH", body: JSON.stringify({ name: name.value.trim() }) });
+    notify("Meeting renamed.", "success");
+  };
+  const dlg = document.getElementById("smergeDlg");
+  document.getElementById("smerge").onclick = () => dlg.show();
+  document.getElementById("smergeCancel").onclick = () => dlg.hide();
+  document.getElementById("smergeGo").onclick = async () => {
+    const into = document.getElementById("smergeInto").value;
+    if (!into) return;
+    await api(`/series/${s.id}/merge`, { method: "POST", body: JSON.stringify({ into: Number(into) }) });
+    await dlg.hide();
+    notify("Merged.", "success");
+    location.hash = `#/meetings/${into}`;
+  };
+  for (const b of view.querySelectorAll("[data-out]"))
+    b.onclick = async () => {
+      await api(`/meetings/${b.dataset.out}/series`, { method: "POST", body: JSON.stringify({ seriesId: null }) });
+      notify("Taken out. It's still in Captures.", "success");
+      route();
+    };
+
+  const form = document.getElementById("saskf");
+  if (!form) return;
+  const chat = document.getElementById("chat");
+  const history = [];
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = form.querySelector("sl-input");
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = "";
+    chat.insertBefore(bubble("user", q), form);
+    const thinking = bubble("bot", "…");
+    chat.insertBefore(thinking, form);
+    try {
+      const r = await api(`/series/${s.id}/ask`, { method: "POST", body: JSON.stringify({ question: q, history }) });
+      // [#3] in an answer opens that capture.
+      const byN = new Map(r.captures.map((c) => [String(c.n), c]));
+      thinking.innerHTML = esc(r.text).replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/\[#(\d+)([^\]]*)\]/g, (all, n, rest) => {
+        const c = byN.get(n);
+        return c ? `<a href="#/m/${c.id}" title="Open the capture">[${new Date(c.started_at).toLocaleDateString([], { day: "numeric", month: "short" })}${esc(rest)}]</a>` : all;
+      });
+      history.push({ role: "user", content: q }, { role: "assistant", content: r.text });
     } catch (err) {
       thinking.textContent = err.message;
       thinking.classList.add("err");
@@ -2265,7 +2488,7 @@ function route() {
   clearTimeout(refreshTimer);
   const hash = location.hash.replace(/^#\/?/, "").split("?")[0];
   const [part, ...rest] = hash.split("/");
-  const section = ["actions", "settings", "people"].includes(part) ? part : "meetings";
+  const section = ["actions", "settings", "people"].includes(part) ? part : part === "meetings" ? "series" : "meetings";
   for (const a of document.querySelectorAll("[data-nav]")) a.classList.toggle("on", a.dataset.nav === section);
 
   const show = (p) =>
@@ -2273,6 +2496,8 @@ function route() {
       view.innerHTML = `<p class="err">${esc(err.message)}</p>`;
     });
   if (part === "m" && rest[0]) return show(renderMeeting(rest[0], rest[1] || "notes"));
+  if (part === "meetings" && rest[0]) return show(renderSeries(rest[0]));
+  if (part === "meetings") return show(renderSeriesList());
   if (part === "actions") return show(renderActions());
   if (part === "people" && rest[0]) return show(renderPerson(rest[0]));
   if (part === "people") return show(renderPeople());

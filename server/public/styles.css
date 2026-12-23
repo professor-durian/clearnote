@@ -160,3 +160,6 @@ code { overflow-wrap: anywhere; }
 .dots:hover { background: var(--sl-color-neutral-200); color: var(--sl-color-neutral-900); }
 .dots:focus-visible { outline: 2px solid var(--sl-color-primary-600); }
 .pager { margin-top: 12px; align-items: center; gap: 10px; }
+table.plain { border-collapse: collapse; }
+table.plain th { font-weight: 600; color: var(--muted); padding: 2px 0 6px; }
+table.plain td { padding: 4px 0; border-top: 1px solid var(--sl-color-neutral-200); }

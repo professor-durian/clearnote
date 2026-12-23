@@ -367,6 +367,34 @@ export async function askMeeting(meeting, segments, question, history = [], cont
   }, meeting.id);
 }
 
+const SERIES_SYSTEM = `You answer questions about one recurring meeting, using only the record below:
+a line of facts, then each capture (numbered, newest first) with its date,
+length, people and summary, then transcript lines that matched the question.
+
+Answer what the record supports and say plainly when it does not settle the
+question. Name the capture a fact comes from by its date, and add its number
+like [#3] so it can be opened. For counts, dates, lengths and who attended, use
+the facts and capture lines exactly. Summaries and transcripts are automatic and
+contain mishearings. Be brief: a few sentences or a short list.`;
+
+/** A question about one recurring meeting, over its captures' summaries and matching lines. */
+export async function askSeries(context, question, history = []) {
+  return withFallback("question", {
+    anthropic: () => askAnthropic(context, question, history, SERIES_SYSTEM),
+    openrouter: async () => {
+      const { text, usage, model } = await openRouter({
+        max_tokens: 4000,
+        messages: [
+          { role: "system", content: `${SERIES_SYSTEM}\n\n${context}` },
+          ...history.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : JSON.stringify(m.content) })),
+          { role: "user", content: question },
+        ],
+      });
+      return { text, usage, model };
+    },
+  });
+}
+
 const ASK_SYSTEM = `You answer questions about one meeting, using only its transcript.
 
 The transcript is from automatic captions, so it contains mishearings. Answer
@@ -374,14 +402,14 @@ what the transcript supports and say plainly when it does not settle the
 question. Cite the timestamp in brackets when you refer to a specific moment.
 Be brief — a couple of sentences unless more is genuinely needed.`;
 
-async function askAnthropic(transcript, question, history) {
+async function askAnthropic(transcript, question, history, system = ASK_SYSTEM) {
   const response = await client().messages.create({
     model: config.get("anthropicModel"),
     max_tokens: 4000,
     thinking: { type: "adaptive" },
     output_config: { effort: "medium" },
     system: [
-      { type: "text", text: ASK_SYSTEM },
+      { type: "text", text: system },
       { type: "text", text: transcript, cache_control: { type: "ephemeral" } },
     ],
     messages: [...history, { role: "user", content: question }],

@@ -23,7 +23,8 @@ import { candidateEvents, getEvent, linkMeetingToEvent, upcomingEvents } from ".
 import { pickMatch, shouldAdoptTitle, reconcileParticipants } from "./matching.js";
 import * as google from "./google.js";
 import * as drive from "./drive.js";
-import { analyzeMeeting, askMeeting, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
+import { analyzeMeeting, askMeeting, askSeries, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
+import * as series from "./series.js";
 import * as config from "./config.js";
 import { listDirs, makeDir } from "./folders.js";
 import { usageReport, meetingUsage } from "./usage.js";
@@ -339,6 +340,61 @@ app.post(
       return { notes: fillName(b[docKey] ?? config.get(docKey), m), audio, from: row ? m.title : "a sample" };
     };
     res.json({ call: example("call", "notesDocName", "audioFileName"), other: example("other", "notesDocNameOther", "audioFileNameOther") });
+  }),
+);
+
+// Meetings: recurring calls, grouped, with their history.
+app.get(
+  "/api/series",
+  wrap((req, res) => {
+    series.groupRound();
+    res.json(series.listSeries());
+  }),
+);
+app.get(
+  "/api/series/:id",
+  wrap((req, res) => {
+    series.groupRound();
+    const s = series.getSeries(Number(req.params.id));
+    if (!s) return res.status(404).json({ error: "No such meeting." });
+    res.json({ ...s, aiConfigured: aiConfigured() });
+  }),
+);
+app.patch(
+  "/api/series/:id",
+  wrap((req, res) => {
+    series.renameSeries(Number(req.params.id), req.body?.name);
+    res.json(series.getSeries(Number(req.params.id)));
+  }),
+);
+app.post(
+  "/api/series/:id/merge",
+  wrap((req, res) => {
+    series.mergeSeries(Number(req.params.id), Number(req.body?.into));
+    res.json(series.getSeries(Number(req.body?.into)));
+  }),
+);
+// Move one capture into a meeting, out of every meeting, or into a new one.
+app.post(
+  "/api/meetings/:id/series",
+  wrap((req, res) => {
+    const to = req.body?.seriesId;
+    if (to === "new") return res.json({ seriesId: series.createSeriesFrom(req.params.id) });
+    series.placeCapture(req.params.id, to == null ? null : Number(to));
+    res.json({ seriesId: to == null ? null : Number(to) });
+  }),
+);
+// A question about one meeting, answered from its own captures only.
+app.post(
+  "/api/series/:id/ask",
+  wrap(async (req, res) => {
+    const question = String(req.body?.question || "").trim();
+    if (!question) return res.status(400).json({ error: "Ask a question." });
+    if (!aiConfigured()) return res.status(400).json({ error: "Add an AI key in Settings › AI summaries to ask questions." });
+    const ctx = series.seriesContext(Number(req.params.id), question);
+    if (!ctx) return res.status(404).json({ error: "No such meeting." });
+    const answer = await askSeries(ctx.text, question, req.body?.history || []);
+    res.json({ ...answer, captures: ctx.captures.map((c, i) => ({ n: i + 1, id: c.id, started_at: c.started_at })), excerpts: ctx.excerpts });
   }),
 );
 
@@ -824,6 +880,7 @@ app.get(
       hasCaptions: !!db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(m.id),
       gemini: geminiFor(m.id),
       transcripts: transcriptState(m.id),
+      series: series.seriesOf(m.id),
     });
   }),
 );
