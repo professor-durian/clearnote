@@ -383,6 +383,7 @@ async function renderMeeting(id, tabName = "notes") {
       </div>
       <div class="row">
         ${m.saved?.notesUrl ? `<sl-button variant="primary" href="${esc(m.saved.notesUrl)}" target="_blank"><sl-icon slot="prefix" name="google"></sl-icon>Open notes in Drive</sl-button>` : ""}
+        ${m.gemini?.url ? `<sl-button ${m.saved?.notesUrl ? "" : `variant="primary"`} href="${esc(m.gemini.url)}" target="_blank" rel="noreferrer"><sl-icon slot="prefix" name="google"></sl-icon>Open Gemini notes</sl-button>` : ""}
         ${hasAudio ? `<sl-button data-act="retranscribe"><sl-icon slot="prefix" name="soundwave"></sl-icon>Re-transcribe</sl-button>` : ""}
         <sl-dropdown placement="bottom-start" hoist id="copymenu">
           <sl-button slot="trigger" caret><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy</sl-button>
@@ -455,7 +456,7 @@ function notesPanel(m) {
                     .reverse()
                     .map(
                       (v) => `<sl-option value="${v.index}">${esc(
-                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · from ${v.source === "enhanced" ? "Enhanced transcript" : "captions"}`,
+                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · ${v.source === "gemini" ? "by Google Meet (Gemini)" : `from ${v.source === "enhanced" ? "Enhanced transcript" : "captions"}`}`,
                       )}</sl-option>`,
                     )
                     .join("")}
@@ -465,7 +466,11 @@ function notesPanel(m) {
         </div>
         ${
           hasSummary
-            ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>`
+            ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>${
+                (m.summaryVersions || []).find((v) => v.current)?.source === "gemini"
+                  ? `<p class="muted small" style="margin:8px 0 0">Written by Gemini in Google Meet, at no cost here. Use Write summary for ClearNote's own from the transcript.</p>`
+                  : ""
+              }`
             : s.error
               ? `<p class="err" style="margin:0">The summary failed: ${esc(s.error)}</p>`
               : `<p class="muted" style="margin:0">No summary yet. ${
@@ -988,12 +993,13 @@ async function renderSettings(tabName = "general") {
   const flash = new URLSearchParams(location.hash.split("?")[1] || "").get("google");
   if (flash) tabName = "connections";
   view.innerHTML = loading("Loading settings…");
-  const [cfg, status, audio, sync, ver] = await Promise.all([
+  const [cfg, status, audio, sync, ver, gem] = await Promise.all([
     api("/settings"),
     api("/google/status"),
     api("/audio/status").catch(() => null),
     api("/sync").catch(() => null),
     api("/version").catch(() => null),
+    api("/gemini").catch(() => null),
   ]);
   const syncDevice = sync?.device;
   const v = cfg.values;
@@ -1210,6 +1216,24 @@ async function renderSettings(tabName = "general") {
             <div class="row"><sl-button id="hooktest">Send a test</sl-button><sl-button id="hookpast">Also send past captures</sl-button><span id="hookresult" class="small"></span></div>
           </div>
           <div class="panel stack">
+            <div class="row"><h2 style="margin:0">Google Meet notes (Gemini)</h2>${tag(
+              !status.connected ? "Connect Google first" : gem?.canRead ? "Connected" : "Needs Drive reading",
+              status.connected && gem?.canRead ? "success" : "warning",
+            )}</div>
+            <p class="muted" style="margin:0">Google Meet writes its own notes for calls you host and saves them in your Drive. ClearNote can link each one to its capture
+              and show Gemini's summary there, so nothing is paid for twice. You can still write ClearNote's own summary on any call.</p>
+            ${
+              status.connected && !gem?.canRead
+                ? `<sl-alert variant="primary" open><sl-icon slot="icon" name="info-circle"></sl-icon>This needs permission to read your Drive (read only: ClearNote never changes or deletes files it didn't make). Google will ask you to approve it.</sl-alert>
+                   <div class="row"><sl-button variant="primary" href="/api/google/connect?driveRead=1"><sl-icon slot="prefix" name="google"></sl-icon>Allow reading Drive</sl-button></div>`
+                : ""
+            }
+            ${sw("geminiNotes", "Link Gemini's notes to my captures")}
+            ${sw("geminiImport", "Also add past Google Meet calls that have Gemini notes", "Each becomes a capture with its date, people and Gemini's summary. No transcript or audio, and nothing is sent to an AI.")}
+            <div class="row"><sl-button id="gemscan" ${status.connected && gem?.canRead ? "" : "disabled"}><sl-icon slot="prefix" name="arrow-repeat"></sl-icon>Look for Gemini notes now</sl-button>
+              <span id="gemlast" class="muted small">${gem ? `${gem.docs} found · ${gem.linked} linked to captures${gem.scannedAt ? ` · last looked ${when(gem.scannedAt)}` : ""}` : ""}</span></div>
+          </div>
+          <div class="panel stack">
             <div class="row"><h2 style="margin:0">Your other computers</h2><span id="syncstate"></span></div>
             <p class="muted" style="margin:0">Captures from any of your computers show up on all of them. Each one shares what it captured
               (transcript, summary, next steps, people; not audio) through a "ClearNote sync" folder in your Google Drive. Install ClearNote on the other
@@ -1319,6 +1343,17 @@ async function renderSettings(tabName = "general") {
     setTimeout(showHook, 5000);
   };
   showSync(sync);
+  document.getElementById("gemscan").onclick = async (e) => {
+    e.target.loading = true;
+    await save();
+    const r = await api("/gemini/scan", { method: "POST", body: JSON.stringify({ full: true }) }).catch((err) => ({ error: err.message }));
+    e.target.loading = false;
+    document.getElementById("gemlast").textContent = r.error
+      ? `Couldn't look: ${r.error}`
+      : r.reason === "permission"
+        ? "Allow reading Drive first."
+        : `${r.docs} found · ${r.linked} linked to captures${r.imported ? ` · ${r.imported} past call${r.imported === 1 ? "" : "s"} added just now` : ""}`;
+  };
   document.getElementById("syncnow").onclick = async (e) => {
     e.target.loading = true;
     await save();

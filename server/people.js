@@ -132,6 +132,19 @@ export function syncMeetingPeople(meetingId) {
     const p = resolvePerson(a.name || a.email.split("@")[0], a.email);
     put(p, { invited: 1, response: a.response || null });
   }
+  // A call imported from Google Meet's notes, with no calendar event to go
+  // by: the people Gemini listed were on it.
+  if (!m.calendarEvent && m.gemini_doc_id) {
+    try {
+      const note = db.prepare(`SELECT parsed_json FROM gemini_notes WHERE file_id = ?`).get(m.gemini_doc_id);
+      for (const a of note?.parsed_json ? JSON.parse(note.parsed_json).attendees || [] : []) {
+        if (!a.email || isSelf(a.name, a.email)) continue;
+        put(resolvePerson(a.name || a.email.split("@")[0], a.email), { invited: 1 });
+      }
+    } catch {
+      /* Gemini notes not set up */
+    }
+  }
   if (m.calendarEvent) {
     for (const a of m.calendarEvent.attendees || []) {
       const p = a.email ? byEmail.get(a.email.toLowerCase()) : null;

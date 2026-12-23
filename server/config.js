@@ -34,6 +34,8 @@ export const FIELDS = {
   // sync). Only matters once an address is set; a computer with this off sends
   // only its own recordings, so two connected computers never both send one.
   webhookSendOthers: { default: true },
+  geminiNotes: { default: true }, // link Google Meet's own notes (Gemini) to captures, once Drive reading is allowed
+  geminiImport: { default: false }, // make a capture from each Gemini Doc that has none (past calls)
   syncDrive: { default: true }, // share finished meetings with your other computers through Google Drive
   deviceName: { default: "" }, // shown on meetings recorded here, on your other computers
   deviceId: { default: "" },

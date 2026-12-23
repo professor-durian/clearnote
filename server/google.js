@@ -19,6 +19,9 @@ const CALENDAR = "https://www.googleapis.com/calendar/v3";
 // notes and audio); it cannot see anything else in your Drive.
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 // Lets ClearNote list your calendars (names only) so you can choose which to read.
+// Optional, asked for separately: read (never change) your Drive, to find the
+// notes Google Meet's Gemini writes for your calls.
+export const DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 export const CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const SCOPE = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
@@ -52,6 +55,7 @@ export function connectionStatus() {
     // Connections made before Drive saving existed need to reconnect once.
     drive: !!a?.refresh_token && String(a?.scope || "").includes(DRIVE_SCOPE),
     calendarList: !!a?.refresh_token && String(a?.scope || "").includes(CALENDAR_LIST_SCOPE),
+    driveRead: !!a?.refresh_token && String(a?.scope || "").includes(DRIVE_READ_SCOPE),
     email: a?.email ?? null,
     lastSyncAt: a?.last_sync_at ?? null,
     eventCount: db.prepare(`SELECT COUNT(*) n FROM calendar_events`).get().n,
@@ -88,12 +92,15 @@ export function disconnect() {
 
 // -------------------------------------------------------------------- OAuth
 
-export function authUrl(state) {
+export function authUrl(state, { driveRead = false } = {}) {
+  // Once granted, Drive reading is asked for again on every reconnect, so a
+  // routine reconnect doesn't quietly drop it.
+  const had = String(account()?.scope || "").includes(DRIVE_READ_SCOPE);
   const params = new URLSearchParams({
     client_id: clientId(),
     redirect_uri: redirectUri(),
     response_type: "code",
-    scope: SCOPE,
+    scope: driveRead || had ? `${SCOPE} ${DRIVE_READ_SCOPE}` : SCOPE,
     // offline + consent so a refresh token comes back even on a re-connect.
     access_type: "offline",
     prompt: "consent",

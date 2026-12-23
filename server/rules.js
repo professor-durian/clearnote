@@ -21,7 +21,9 @@ export const DEFAULT_RULES = [
     id: "host-meet",
     name: "Google Meet calls I host",
     match: { site: "meet", host: "me", domains: [] },
-    actions: { captions: "off", panel: "hidden", audio: "click", summary: false, saveNotes: false, saveAudio: true },
+    // Free by default: captions and (one click) audio. Meet's own Gemini notes
+    // supply the summary; ClearNote writes one only when you ask.
+    actions: { captions: "auto", panel: "compact", audio: "click", summary: false, saveNotes: false, saveAudio: true },
   },
   {
     id: "others-calls",

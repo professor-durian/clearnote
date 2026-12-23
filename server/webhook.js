@@ -278,6 +278,7 @@ function finishedSince(since) {
     .prepare(
       `SELECT id, platform FROM meetings
         WHERE ended_at IS NOT NULL AND ended_at >= ? AND (sync_device IS NULL OR ?)
+          AND meeting_key NOT LIKE 'gemini-%' -- imported from Google's own notes: the other app can read those itself
           AND status NOT IN ('live', 'processing')
           AND COALESCE(audio_status, '') NOT IN ('recording', 'transcribing')
         ORDER BY ended_at`,

@@ -470,7 +470,7 @@ export const saveAnalysis = db.transaction((meetingId, analysis) => {
   ).run(JSON.stringify(analysis.summary), Date.now(), meetingId);
 
   // Replace AI output but keep anything a human added or ticked off.
-  db.prepare(`DELETE FROM action_items WHERE meeting_id = ? AND source = 'ai' AND done = 0`).run(
+  db.prepare(`DELETE FROM action_items WHERE meeting_id = ? AND source IN ('ai', 'gemini') AND done = 0`).run(
     meetingId,
   );
   db.prepare(`DELETE FROM insights WHERE meeting_id = ?`).run(meetingId);

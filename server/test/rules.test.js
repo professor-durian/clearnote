@@ -19,12 +19,13 @@ const ev = (id, organizer, code) =>
 ev("mine", "me@acme.com", "meet:aaa-bbbb-ccc");
 ev("theirs", "boss@other.com", "meet:ddd-eeee-fff");
 
-test("a Meet I host is left alone", () => {
+test("a Meet I host is captured for free: captions, no paid summary or notes Doc", () => {
   const r = rules.evaluate({ url: "https://meet.google.com/aaa-bbbb-ccc", platform: "google_meet", meetingKey: "aaa-bbbb-ccc" });
   assert.equal(r.host, "me");
   assert.equal(r.rule.id, "host-meet");
-  assert.equal(r.actions.captions, "off");
+  assert.equal(r.actions.captions, "auto");
   assert.equal(r.actions.summary, false);
+  assert.equal(r.actions.saveNotes, false);
 });
 
 test("someone else's call is captured", () => {

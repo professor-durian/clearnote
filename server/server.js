@@ -34,6 +34,7 @@ import { toText, filenameFor } from "./export.js";
 import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAudio, onAudioDone } from "./audio.js";
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
 import { meetingDynamics, personDynamics } from "./dynamics.js";
+import { geminiRound, geminiStatus, geminiFor, startGemini, onGeminiLinked } from "./gemini.js";
 import { syncNow, syncState, startSyncLoop, markDeleted, onMeetingReceived, onMeetingRemoved, setProfileSource } from "./sync.js";
 import { versionInfo, checkForUpdate, updateState, applyUpdate, startUpdateChecks } from "./update.js";
 import { deliver, sendTest, webhookStatus, webhookRound, startWebhookLoop, resetDeliveries, captureDeleted, linkedRecord } from "./webhook.js";
@@ -469,6 +470,23 @@ async function matchToCalendar(meetingId) {
 
 app.get("/api/google/status", wrap((_req, res) => res.json(google.connectionStatus())));
 
+// Google Meet's own notes (Gemini): what's linked, and a look for more.
+app.get("/api/gemini", wrap((_req, res) => res.json(geminiStatus())));
+app.post(
+  "/api/gemini/scan",
+  wrap(async (req, res) => {
+    const r = await geminiRound({ full: !!req.body?.full });
+    res.json({ ...r, ...geminiStatus() });
+  }),
+);
+onGeminiLinked((id) => {
+  try {
+    people.syncMeetingPeople(id);
+  } catch (err) {
+    console.warn(`[clearnote] people sync failed: ${err.message}`);
+  }
+});
+
 app.get(
   "/api/google/calendars",
   ownOrigin,
@@ -494,7 +512,8 @@ app.get(
     const state = randomUUID();
     oauthStates.add(state);
     setTimeout(() => oauthStates.delete(state), 10 * 60 * 1000);
-    res.redirect(google.authUrl(state));
+    // ?driveRead=1: also ask to read Drive, for Google Meet's Gemini notes.
+    res.redirect(google.authUrl(state, { driveRead: req.query.driveRead === "1" }));
   }),
 );
 
@@ -737,6 +756,7 @@ app.get(
       linked: linkedRecord(m.id),
       dynamics: meetingDynamics(m.id),
       hasCaptions: !!db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(m.id),
+      gemini: geminiFor(m.id),
     });
   }),
 );
@@ -938,6 +958,7 @@ onMeetingRemoved((id) => {
 if (!process.env.NODE_TEST_CONTEXT && !process.env.CLEARNOTE_NO_BACKGROUND) {
   if (google.connectionStatus().drive) drive.tidyFolders().catch((err) => console.warn(`[clearnote] Drive folder tidy-up failed: ${err.message}`));
   startSyncLoop(2 * 60 * 1000);
+  startGemini();
   setTimeout(endAbandoned, 20_000);
   setInterval(endAbandoned, 10 * 60_000);
   startWebhookLoop();
