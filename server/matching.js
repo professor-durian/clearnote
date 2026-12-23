@@ -235,8 +235,8 @@ export function reconcileParticipants(speakers, attendees, { mine = [] } = {}) {
           !used.has(a.email) &&
           first.length > 2 &&
           (normalizePerson(a.name).split(" ")[0] === first ||
-            a.email.toLowerCase().startsWith(`${first}.`) ||
-            a.email.toLowerCase().startsWith(`${first}@`)),
+            // daniel@, daniel.chan@, daniel-chan@, daniel_chan@
+            new RegExp(`^${first.replace(/[^a-z0-9]/g, "")}[._+@-]`).test(a.email.toLowerCase())),
       );
     }
 

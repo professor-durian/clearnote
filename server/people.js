@@ -340,14 +340,18 @@ export function applyContacts(contacts = []) {
       const p = byEmail.get(c.email);
       if (!p) continue;
       const local = (p.email || c.email).split("@")[0];
-      const guessed = !p.name || /@/.test(p.name) || letters(p.name) === letters(local);
+      // Guessed from the address, or the contact's name with a label tacked on
+      // ("Kathy Briden - Briden Consulting").
+      const labelled = c.name && p.name && norm(p.name).startsWith(`${norm(c.name)} `) && /^\s*[-–|,(]/.test(p.name.slice(c.name.length));
+      const guessed = !p.name || /@/.test(p.name) || letters(p.name) === letters(local) || labelled;
       if (c.name && guessed && p.name !== c.name) {
         db.prepare(`UPDATE people SET name = ? WHERE id = ?`).run(c.name, p.id);
         addAlias.run(norm(c.name), p.id);
         out.named++;
       }
       const fill = {};
-      if (!p.company && c.company) fill.company = c.company;
+      // A "company" that is just the person's own name says nothing.
+      if (!p.company && c.company && norm(c.company) !== norm(c.name || p.name)) fill.company = c.company;
       if (!p.role && c.title) fill.role = c.title;
       if (Object.keys(fill).length) {
         for (const [k, v] of Object.entries(fill)) db.prepare(`UPDATE people SET ${k} = ? WHERE id = ?`).run(String(v).slice(0, 120), p.id);

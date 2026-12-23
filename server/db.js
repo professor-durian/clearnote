@@ -368,6 +368,20 @@ export function getMeeting(meetingId) {
       /* Gemini notes not set up */
     }
   }
+  // An invite that gives only an address: use the name People has for it (from
+  // an earlier call or your contacts), so "Debbie" finds dmerck@….
+  if (invited) {
+    try {
+      const known = db.prepare(`SELECT name FROM people WHERE email = ?1 UNION ALL SELECT p.name FROM person_emails e JOIN people p ON p.id = e.person_id WHERE e.email = ?1 LIMIT 1`);
+      invited = invited.map((a) => {
+        if (!a.email || (a.name && !/@/.test(a.name))) return a;
+        const name = known.get(String(a.email).toLowerCase())?.name;
+        return name && /\s/.test(name.trim()) && !/@/.test(name) ? { ...a, name } : a;
+      });
+    } catch {
+      /* People not set up yet */
+    }
+  }
   const { spoke, silent } = invited
     ? reconcileParticipants(speakers, invited, {
         // Your own addresses: never paired with someone else by elimination.

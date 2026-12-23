@@ -111,3 +111,22 @@ test("reading contacts is asked for only on request, then kept on reconnect", ()
   assert.equal(contacts.canRead(), true);
   assert.ok(scope(google.authUrl("s2")).includes("contacts.readonly"), "a plain reconnect keeps it");
 });
+
+test("a label tacked onto the name is dropped; a company that is the person's own name isn't used", () => {
+  people.resolvePerson("Mira Kestrel - Kestrel Consulting", "mira@kestrel.example.com");
+  people.resolvePerson("Otto Brandt", "otto@brandt.example.com");
+  people.applyContacts([
+    { email: "mira@kestrel.example.com", name: "Mira Kestrel", company: "Kestrel Consulting", title: null, card: "c40" },
+    { email: "otto@brandt.example.com", name: "Otto Brandt", company: "Otto Brandt", title: "Owner", card: "c41" },
+  ]);
+  assert.equal(named("Mira Kestrel").length, 1);
+  const otto = named("Otto Brandt")[0];
+  assert.equal(otto.company, null);
+  assert.equal(otto.role, "Owner");
+});
+
+test("a first-name speaker finds an invitee whose address starts with it, hyphen included", async () => {
+  const { reconcileParticipants } = await import("../matching.js");
+  const hy = reconcileParticipants(["Nadia"], [{ email: "nadia-farrow@example.com", name: null }]);
+  assert.equal(hy.spoke[0].email, "nadia-farrow@example.com");
+});
