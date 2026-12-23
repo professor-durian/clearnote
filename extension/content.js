@@ -382,6 +382,7 @@
   }
 
   function startObserving() {
+    if (adapter.keepDrawing && isTop) document.documentElement.dataset.clearnoteKeepCaptions = "1";
     let root = adapter.captionRoot();
     // Joining a call already in progress means captions are already on screen.
     // Those words were spoken before we started; record them as context so they
@@ -439,6 +440,7 @@
   let ended = false;
   async function end(reason) {
     if (ended || !session) return;
+    delete document.documentElement.dataset.clearnoteKeepCaptions;
     ended = true;
     capturing = false;
     observer?.disconnect();

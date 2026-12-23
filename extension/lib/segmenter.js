@@ -90,22 +90,29 @@
     return after === null ? text : after;
   }
 
-  /** The part of `text` after the last few words of `written`, or null if they aren't in it. */
+  /**
+   * The part of `text` that comes after what was `written`, or null when the two
+   * don't line up. The recogniser rewrites its latest sentence or two, so the
+   * very last words written may no longer be there: look for a run of words
+   * from near the end of `written`, as late as one can be found, and skip as
+   * many words after it as were written after it.
+   */
   function afterTail(written, text) {
     const ww = words(written).map(wordKey).filter(Boolean);
-    const tw = words(text);
+    const tw = words(text).filter((w) => wordKey(w));
     const tk = tw.map(wordKey);
-    for (const n of [6, 4, 3]) {
-      if (ww.length < n) continue;
-      const tail = ww.slice(-n);
-      for (let i = tk.length - n; i >= 0; i--) {
-        let hit = true;
-        for (let j = 0; j < n; j++)
-          if (tk[i + j] !== tail[j]) {
-            hit = false;
-            break;
-          }
-        if (hit) return tw.slice(i + n).join(" ");
+    for (const n of [5, 3]) {
+      for (let back = 0; back <= 40 && ww.length - n - back >= 0; back++) {
+        const from = ww.length - n - back;
+        for (let i = tk.length - n; i >= 0; i--) {
+          let hit = true;
+          for (let j = 0; j < n; j++)
+            if (tk[i + j] !== ww[from + j]) {
+              hit = false;
+              break;
+            }
+          if (hit) return tw.slice(i + n + back).join(" ");
+        }
       }
     }
     return null;
@@ -115,7 +122,7 @@
   // whole turn) is written down as it goes: once this much is waiting, the
   // finished sentences are saved and only the last, still-changing part waits.
   const COMMIT_OVER = 160;
-  const KEEP_BACK = 40; // the recogniser still rewrites the last few words
+  const KEEP_BACK = 90; // the recogniser still rewrites its latest sentence
 
   /** How much of `part` is finished sentences that can be saved now (0 = nothing yet). */
   function stableCut(part) {

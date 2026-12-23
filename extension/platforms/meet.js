@@ -67,6 +67,9 @@
   const adapter = {
     id: "google_meet",
     label: "Google Meet",
+    // Meet stops writing captions while its tab is hidden; platforms/meet-main.js
+    // keeps it drawing for as long as this capture runs.
+    keepDrawing: true,
     meetingCode,
 
     // Published so the diagnostics can report which selectors still match in a

@@ -460,3 +460,37 @@ test("Meet: re-reading the same row does not keep it open, and a row whose front
   assert.equal(wordsIn(out.filter((s) => s.speaker === "Ana").map((s) => s.text).join(" ")).join(" "), wordsIn(a + b + c).join(" "), all);
   assert.equal(out.at(-1).speaker, "Ben");
 });
+
+test("Meet in a background tab: coarse updates, a start that scrolls away and late rewrites are saved once", () => {
+  // Recorded from a real call with the tab hidden: about one update a second,
+  // and Meet rewriting a sentence it had already shown ("February 4th. We make"
+  // became "February. Fourth, we make"; "genus" became "Gina").
+  const P = "Thank you. Third, we attend the conference in Singapore in April, and Carol will book the travel next week.";
+  const A = " Here is the third test with the tab in the background";
+  const B = ". Again, the hiring plan has four steps. First, we post the role on Monday";
+  const steps = [
+    P + " Here is",
+    P + A,
+    P + A + " again, the",
+    P + A + ". Again, the hiring plan has four steps",
+    P + A + B,
+    P + A + B + ", second gen",
+    P + A + B + " second genus screens, the applic",
+    P + A + B + " second genus screens. The applications by the end of the month",
+    P + A + B + ", second genus screens the applications by the end of the month. Third, we",
+    P + A + B + ", second genus screens the applications by the end of the month. Third, we hold interviews in the first week of February 4th",
+    P + A + B + ", second genus screens the applications by the end of the month. Third, we hold interviews in the first week of February 4th. We make an offer by the middle of February and the new person",
+    P + A + B + ", second genus screens the applications by the end of the month. Third, we hold interviews in the first week of February 4th. We make an offer by the middle of February and the new person starts in March. That is the whole plan, and I would like comments by Thursday",
+  ];
+  const final =
+    P + A + B + ", second Gina screens the applications by the end of the month. Third, we hold interviews in the first week of February. Fourth, we make an offer by the middle of February, and the new person starts in March. That is the whole plan, and I would like comments by Thursday.";
+  steps.push(final.slice(0, -1), final);
+  const frames = steps.map((text, n) => [n * 1000, [["r1", "You", text]]]);
+  const out = replay(frames);
+  const got = wordsIn(out.map((s) => s.text).join(" ")).join(" ");
+  for (const phrase of ["hiring plan has four steps", "post the role on monday", "applications by the end of the month", "hold interviews in the first week", "new person starts in march", "comments by thursday"])
+    assert.equal(got.split(phrase).length - 1, 1, `"${phrase}" saved once; got: ${got}`);
+  // A reworded sentence may differ by a word or two, never by a whole repeated row.
+  const want = wordsIn(final).length;
+  assert.ok(Math.abs(wordsIn(got).length - want) <= 6, `saved ${wordsIn(got).length} words of ${want}: ${got}`);
+});
