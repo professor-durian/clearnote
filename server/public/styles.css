@@ -55,9 +55,7 @@ main { max-width: var(--page-max); margin: 0 auto; padding: 28px 24px 64px; }
 
 /* meetings table */
 .tablebox { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--sl-border-radius-large); background: var(--sl-color-neutral-50); }
-/* The list may be wider than the page's reading width: it grows to the window. */
-.widelist { width: min(1560px, 100vw - 48px); position: relative; left: 50%; transform: translateX(-50%); }
-table.meetings { width: 100%; min-width: 1440px; border-collapse: collapse; table-layout: fixed; }
+table.meetings { width: 100%; border-collapse: collapse; table-layout: fixed; }
 table.meetings th {
   text-align: left; font-size: var(--sl-font-size-x-small); text-transform: uppercase; letter-spacing: .04em;
   color: var(--muted); font-weight: 600; padding: 0 12px; height: 36px; border-bottom: 1px solid var(--line);

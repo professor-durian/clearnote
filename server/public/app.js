@@ -196,7 +196,17 @@ function wireMenus(byId) {
 // ------------------------------------------------------------ captures list
 
 let listFilter = "all";
-let listSort = { key: "when", dir: -1 }; // newest first
+// The list's sort and which columns show are remembered in this browser.
+const stored = (k, fallback) => {
+  try {
+    return JSON.parse(localStorage.getItem(k)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+let listSort = stored("cn.list.sort", { key: "when", dir: -1 }); // newest first
+// Shown to start with: what fits the page without scrolling sideways.
+let hiddenCols = new Set(stored("cn.list.hidden", ["length", "audio", "summary", "drive"]));
 let sourceFilter = "all";
 
 // Where a capture came from. Calls have attendees; the rest don't.
@@ -259,17 +269,29 @@ async function renderList({ q, tag: tagName, person } = {}) {
   const about = (m) => m.summary?.headline || m.summary?.tldr || "";
   const peopleOf = (m) => (!isCallCapture(m) ? [] : m.people?.length ? m.people.map((p) => p.name) : m.participants || []);
   const cols = [
-    ["title", "Capture", (m) => (m.title || "").toLowerCase()],
-    ["about", "Description", (m) => about(m).toLowerCase()],
-    ["source", "Source", (m) => sourceOf(m)],
-    ["when", "When", (m) => m.started_at || 0],
-    ["length", "Length", (m) => (m.ended_at ? m.ended_at - m.started_at : 0)],
-    ["people", "People", (m) => peopleOf(m).join(", ").toLowerCase()],
-    ["transcript", "Transcript", (m) => statusOf(m).transcript[0]],
-    ["audio", "Audio", (m) => (m.hasAudio ? 1 : 0)],
-    ["summary", "Summary", (m) => statusOf(m).summary[0]],
-    ["drive", "Drive", (m) => statusOf(m).drive[0]],
+    ["title", "Capture", (m) => (m.title || "").toLowerCase(), 210],
+    ["about", "Description", (m) => about(m).toLowerCase(), 190],
+    ["source", "Source", (m) => sourceOf(m), 124],
+    ["when", "When", (m) => m.started_at || 0, 178],
+    ["length", "Length", (m) => (m.ended_at ? m.ended_at - m.started_at : 0), 92],
+    ["people", "People", (m) => peopleOf(m).join(", ").toLowerCase(), 180],
+    ["transcript", "Transcript", (m) => statusOf(m).transcript[0], 148],
+    ["audio", "Audio", (m) => (m.hasAudio ? 1 : 0), 100],
+    ["summary", "Summary", (m) => statusOf(m).summary[0], 88],
+    ["drive", "Drive", (m) => statusOf(m).drive[0], 124],
   ];
+  // The capture's name always shows; the rest can be switched off.
+  const visible = cols.filter((c) => c[0] === "title" || !hiddenCols.has(c[0]));
+  // One column takes up the slack: the description, or the name without it.
+  const flex = visible.some((c) => c[0] === "about") ? "about" : "title";
+  const tableMin = visible.reduce((n, c) => n + c[3], 0) + 44;
+  const columnPicker = `<sl-dropdown id="colpick" hoist stay-open-on-select>
+      <sl-button slot="trigger" size="small" caret>Columns</sl-button>
+      <sl-menu>${cols
+        .filter((c) => c[0] !== "title")
+        .map((c) => `<sl-menu-item type="checkbox" value="${c[0]}" ${hiddenCols.has(c[0]) ? "" : "checked"}>${c[1]}</sl-menu-item>`)
+        .join("")}</sl-menu>
+    </sl-dropdown>`;
   const sortBy = (cols.find((c) => c[0] === listSort.key) || cols[3])[2];
   const shown = all
     .filter((m) => filters[listFilter][1](m) && bySource(m))
@@ -299,18 +321,18 @@ async function renderList({ q, tag: tagName, person } = {}) {
       </div>
       ${sourcePicker}
       ${peoplePicker}
+      ${columnPicker}
       <sl-radio-group id="filter" value="${listFilter}" size="small">
         ${Object.entries(filters).map(([k, [label]]) => `<sl-radio-button value="${k}">${label}</sl-radio-button>`).join("")}
       </sl-radio-group>
     </div>
-    <div class="tablebox widelist">
-      <table class="meetings">
+    <div class="tablebox">
+      <table class="meetings" style="min-width:${tableMin}px">
         <colgroup>
-          <col style="width:210px"><col><col style="width:124px"><col style="width:178px"><col style="width:92px"><col style="width:180px">
-          <col style="width:148px"><col style="width:100px"><col style="width:88px"><col style="width:124px"><col style="width:44px">
+          ${visible.map((c) => (c[0] === flex ? `<col>` : `<col style="width:${c[3]}px">`)).join("")}<col style="width:44px">
         </colgroup>
         <thead><tr>
-          ${cols
+          ${visible
             .map(
               ([key, label]) =>
                 `<th data-sort="${key}" aria-sort="${listSort.key === key ? (listSort.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button">${label}<span class="arrow">${listSort.key === key ? (listSort.dir > 0 ? "↑" : "↓") : ""}</span></button></th>`,
@@ -325,29 +347,29 @@ async function renderList({ q, tag: tagName, person } = {}) {
                     const st = statusOf(m);
                     const title = m.title || `Untitled ${noun(m)}`;
                     const who = peopleOf(m);
-                    return `<tr>
-                      <td title="${esc(title)}"><a class="mtitle" href="#/m/${esc(m.id)}">${esc(title)}</a></td>
-                      <td class="muted" title="${esc(about(m))}">${about(m) ? esc(about(m)) : "—"}</td>
-                      <td>${tag(sourceOf(m), "neutral")}</td>
-                      <td title="${m.sync_device ? `Captured on ${esc(m.sync_device)}` : ""}">${when(m.started_at)}</td>
-                      <td class="muted">${duration(m) || "—"}</td>
-                      <td title="${esc(who.join(", "))}">${
+                    const cell = {
+                      title: `<td title="${esc(title)}"><a class="mtitle" href="#/m/${esc(m.id)}">${esc(title)}</a></td>`,
+                      about: `<td class="muted" title="${esc(about(m))}">${about(m) ? esc(about(m)) : "—"}</td>`,
+                      source: `<td>${tag(sourceOf(m), "neutral")}</td>`,
+                      when: `<td title="${m.sync_device ? `Captured on ${esc(m.sync_device)}` : ""}">${when(m.started_at)}</td>`,
+                      length: `<td class="muted">${duration(m) || "—"}</td>`,
+                      people: `<td title="${esc(who.join(", "))}">${
                         !who.length
                           ? `<span class="muted">—</span>`
                           : m.people?.length && isCallCapture(m)
                             ? m.people.slice(0, 3).map((p) => `<a href="#/people/${p.id}" class="plink">${esc(p.name)}</a>`).join(", ") +
                               (m.people.length > 3 ? ` <span class="muted">+${m.people.length - 3}</span>` : "")
                             : esc(who.slice(0, 3).join(", "))
-                      }</td>
-                      <td>${tag(...st.transcript)}</td>
-                      <td>${m.hasAudio ? tag("Recorded", "neutral") : `<span class="muted">—</span>`}</td>
-                      <td>${tag(...st.summary)}</td>
-                      <td>${m.saved?.error ? `<sl-tooltip content="${esc(m.saved.error)}">${tag(...st.drive)}</sl-tooltip>` : tag(...st.drive)}</td>
-                      <td class="act">${actionMenu(m)}</td>
-                    </tr>`;
+                      }</td>`,
+                      transcript: `<td>${tag(...st.transcript)}</td>`,
+                      audio: `<td>${m.hasAudio ? tag("Recorded", "neutral") : `<span class="muted">—</span>`}</td>`,
+                      summary: `<td>${tag(...st.summary)}</td>`,
+                      drive: `<td>${m.saved?.error ? `<sl-tooltip content="${esc(m.saved.error)}">${tag(...st.drive)}</sl-tooltip>` : tag(...st.drive)}</td>`,
+                    };
+                    return `<tr>${visible.map((c) => cell[c[0]]).join("")}<td class="act">${actionMenu(m)}</td></tr>`;
                   })
                   .join("")
-              : `<tr><td colspan="11" class="muted" style="padding:24px 16px">Nothing in this view.</td></tr>`
+              : `<tr><td colspan="${visible.length + 1}" class="muted" style="padding:24px 16px">Nothing in this view.</td></tr>`
           }
         </tbody>
       </table>
@@ -357,11 +379,23 @@ async function renderList({ q, tag: tagName, person } = {}) {
     listFilter = e.target.value;
     route();
   });
+  // Columns: tick the ones to show. The menu stays open; the table is
+  // redrawn when it closes.
+  const pick = document.getElementById("colpick");
+  pick.addEventListener("sl-select", (e) => {
+    const key = e.detail.item.value;
+    e.detail.item.checked ? hiddenCols.delete(key) : hiddenCols.add(key);
+    localStorage.setItem("cn.list.hidden", JSON.stringify([...hiddenCols]));
+  });
+  pick.addEventListener("sl-after-hide", (e) => {
+    if (e.target === pick) route();
+  });
   view.querySelectorAll("th[data-sort] button").forEach((b) =>
     b.addEventListener("click", () => {
       const key = b.parentElement.dataset.sort;
       // First click: A to Z for text, newest or longest first for the rest.
       listSort = listSort.key === key ? { key, dir: -listSort.dir } : { key, dir: ["when", "length", "audio"].includes(key) ? -1 : 1 };
+      localStorage.setItem("cn.list.sort", JSON.stringify(listSort));
       route();
     }),
   );
