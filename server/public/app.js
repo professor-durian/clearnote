@@ -108,9 +108,15 @@ function notesText(m) {
 
 /** The best transcript there is: enhanced (audio + captions) if made, else captions. */
 function transcriptText(m) {
-  const lines = m.mergedLines?.length
-    ? m.mergedLines.map((l) => `[${clock(l.startMs)}] ${l.speaker}: ${l.text}`)
-    : (m.segments || []).map((sg) => `[${clock(sg.start_ms)}] ${sg.speaker}: ${sg.text}`);
+  const use = m.transcripts?.inUse;
+  const lines =
+    use === "google" && m.gemini?.transcript?.length
+      ? m.gemini.transcript.map((l) => `[${clock(l.startMs)}] ${l.speaker}: ${l.text}`)
+      : use === "audio" && m.mergedLines?.length
+        ? m.mergedLines.map((l) => `[${clock(l.startMs)}] ${l.speaker}: ${l.text}`)
+        : use !== "audio" && m.segments?.length
+          ? m.segments.map((sg) => `[${clock(sg.start_ms)}] ${sg.speaker}: ${sg.text}`)
+          : (m.mergedLines || []).map((l) => `[${clock(l.startMs)}] ${l.speaker}: ${l.text}`);
   return [m.title, new Date(m.started_at).toLocaleString(), "", ...lines].join("\n").trim();
 }
 
@@ -122,7 +128,7 @@ async function copyFrom(m, what) {
 }
 
 /** The redo actions, shared by the list's row menu and the meeting page. */
-async function runAction(action, m) {
+async function runAction(action, m, opts) {
   try {
     if (action === "open") return void (location.hash = `#/m/${m.id}`);
     if (action === "drive") return void window.open(m.saved?.notesUrl, "_blank", "noopener");
@@ -134,7 +140,7 @@ async function runAction(action, m) {
       notify("Re-transcribing the audio. This takes a few minutes for a long call.");
     } else if (action === "summary") {
       notify("Writing the summary…");
-      const r = await api(`/meetings/${m.id}/process`, { method: "POST", body: "{}" });
+      const r = await api(`/meetings/${m.id}/process`, { method: "POST", body: JSON.stringify(opts?.from ? { from: opts.from } : {}) });
       const s = r.summary || {};
       if (s.tldr || s.headline) notify("Summary updated.", "success");
       else notify(s.error || s.notice || "No summary was written.", s.error ? "danger" : "warning");
@@ -467,6 +473,7 @@ function refreshSoon() {
 
 // ----------------------------------------------------------- meeting page
 
+const TX_NAME = { audio: "From audio", captions: "From captions", google: "From Google Meet" };
 // What each transcript version is, shown beside the version picker.
 const TX_HINTS = {
   audio: (m) => RECORD_TYPE[m.recordType] || "",
@@ -517,7 +524,23 @@ async function renderMeeting(id, tabName = "notes") {
             <sl-menu-item value="transcript">Transcript</sl-menu-item>
           </sl-menu>
         </sl-dropdown>
-        <sl-button data-act="summary"><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>
+        ${
+          Object.keys(m.transcripts?.counts || {}).length > 1
+            ? `<sl-dropdown placement="bottom-start" hoist id="summenu">
+                 <sl-button slot="trigger" caret><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>
+                 <sl-menu>
+                   <sl-menu-label>Write it from which transcript?</sl-menu-label>
+                   ${["audio", "captions", "google"]
+                     .filter((k) => m.transcripts.counts[k])
+                     .map(
+                       (k) =>
+                         `<sl-menu-item value="${k}">${TX_NAME[k]}<span slot="suffix" class="muted small">${m.transcripts.counts[k].toLocaleString()} words${k === m.transcripts.inUse ? " · in use" : ""}</span></sl-menu-item>`,
+                     )
+                     .join("")}
+                 </sl-menu>
+               </sl-dropdown>`
+            : `<sl-button data-act="summary"><sl-icon slot="prefix" name="stars"></sl-icon>${hasSummary ? "Regenerate summary" : "Write summary"}</sl-button>`
+        }
         <sl-dropdown placement="bottom-start" hoist id="savemenu">
           <sl-button slot="trigger" caret><sl-icon slot="prefix" name="cloud-upload"></sl-icon>Save to Drive</sl-button>
           <sl-menu>
@@ -581,7 +604,7 @@ function notesPanel(m) {
                     .reverse()
                     .map(
                       (v) => `<sl-option value="${v.index}">${esc(
-                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · ${v.source === "gemini" ? "Written by Google Meet (Gemini)" : v.source === "enhanced" ? "Written by ClearNote, from the audio transcript" : "Written by ClearNote, from captions"}`,
+                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · ${v.source === "gemini" ? "Written by Google Meet (Gemini)" : v.source === "enhanced" ? "Written by ClearNote, from the audio transcript" : v.source === "google" ? "Written by ClearNote, from Google Meet's transcript" : "Written by ClearNote, from captions"}`,
                       )}</sl-option>`,
                     )
                     .join("")}
@@ -772,18 +795,22 @@ function transcriptPanel(m) {
     google: `<div data-tx="google">${google}</div>`,
   };
   if (!versions.length) return `<section class="panel"><p class="muted small" style="margin:0">No transcript: no captions were captured and no audio was transcribed.</p></section>`;
+  const inUse = versions.some((v) => v[0] === m.transcripts?.inUse) ? m.transcripts.inUse : versions[0][0];
+  const count = (k) => (m.transcripts?.counts?.[k] ? ` · ${m.transcripts.counts[k].toLocaleString()} words` : "");
   return `<section class="panel">
-    <div class="row" style="margin-bottom:10px;align-items:center">
+    <div class="row" style="margin-bottom:6px;align-items:center">
       ${
         versions.length > 1
-          ? `<sl-select id="txver" size="small" hoist style="min-width:340px" value="${versions[0][0]}" aria-label="Transcript version">
-               ${versions.map(([k, label], i) => `<sl-option value="${k}">${esc(label)}${i === 0 ? " (in use)" : ""}</sl-option>`).join("")}
-             </sl-select>`
-          : `<strong class="small">${esc(versions[0][1])}</strong>`
+          ? `<sl-select id="txver" size="small" hoist style="min-width:400px" value="${inUse}" data-inuse="${inUse}" aria-label="Transcript version">
+               ${versions.map(([k, label]) => `<sl-option value="${k}">${esc(label)}${count(k)}${k === inUse ? " (in use)" : ""}</sl-option>`).join("")}
+             </sl-select>
+             <sl-button id="txuse" size="small" hidden>Use this transcript</sl-button>`
+          : `<strong class="small">${esc(versions[0][1])}${count(versions[0][0])}</strong>`
       }
-      <span class="muted small" id="txhint">${esc(versions[0][2])}</span>
     </div>
-    ${versions.map(([k], i) => body[k].replace("<div ", `<div ${i === 0 ? "" : "hidden "}`)).join("")}
+    <p class="muted small" style="margin:0 0 10px"><span id="txhint">${esc(versions.find((v) => v[0] === inUse)[2])}</span>
+      ${versions.length > 1 ? ` The one in use is what the notes Doc, Copy and anything sent on are made from, and what a new summary is written from unless you pick another.${m.transcripts?.choice ? "" : " You haven't picked: it's the most complete."}` : ""}</p>
+    ${versions.map(([k]) => body[k].replace("<div ", `<div ${k === inUse ? "" : "hidden "}`)).join("")}
   </section>`;
 }
 
@@ -852,6 +879,15 @@ function wireMeeting(m) {
       b.loading = false;
     });
   }
+  document.getElementById("summenu")?.addEventListener("sl-select", async (e) => {
+    await runAction("summary", m, { from: e.detail.item.value });
+  });
+  document.getElementById("txuse")?.addEventListener("click", async (e) => {
+    e.target.loading = true;
+    await api(`/meetings/${m.id}`, { method: "PATCH", body: JSON.stringify({ transcriptChoice: document.getElementById("txver").value }) });
+    notify("Transcript in use changed. The notes Doc follows; the summary stays as written until you regenerate it.", "success");
+    route();
+  });
   document.getElementById("sumver")?.addEventListener("sl-change", async (e) => {
     await api(`/meetings/${m.id}/summary/version`, { method: "POST", body: JSON.stringify({ index: Number(e.target.value) }) });
     notify("Summary version changed.", "success");
@@ -887,6 +923,7 @@ function wireMeeting(m) {
     ver.addEventListener("sl-change", () => {
       for (const el of view.querySelectorAll("[data-tx]")) el.hidden = el.dataset.tx !== ver.value;
       document.getElementById("txhint").textContent = TX_HINTS[ver.value](m);
+      document.getElementById("txuse").hidden = ver.value === ver.dataset.inuse;
     });
   }
 

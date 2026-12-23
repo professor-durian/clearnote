@@ -24,6 +24,7 @@ import * as config from "./config.js";
 import { audioFields } from "./audio.js";
 import { isSelf } from "./people.js";
 import { deviceName } from "./sync.js";
+import { chosenTranscript } from "./transcripts.js";
 
 export const PAYLOAD_VERSION = 2;
 
@@ -79,10 +80,10 @@ export function meetingPayload(id) {
   const account = db.prepare(`SELECT email FROM google_account WHERE id = 1`).get()?.email || null;
   const ev = m.calendarEvent;
   const organizer = ev?.organizer?.toLowerCase() || null;
-  const enhanced = Array.isArray(a.mergedLines) && a.mergedLines.length > 0;
-  const transcript = enhanced
-    ? a.mergedLines.map((l) => ({ speaker: l.speaker, text: l.text, startMs: l.startMs, endMs: l.endMs ?? null }))
-    : m.segments.map((s) => ({ speaker: s.speaker, text: s.text, startMs: s.start_ms, endMs: s.end_ms }));
+  // The transcript in use for this capture (yours to pick; else the most complete).
+  const picked = chosenTranscript(m.id);
+  const enhanced = picked.source === "audio";
+  const transcript = picked.lines.map((l) => ({ speaker: l.speaker, text: l.text, startMs: l.startMs, endMs: l.endMs ?? null }));
   const s = m.summary || {};
   const person = (name, email, spoke) => ({
     name: name || null,
@@ -101,7 +102,7 @@ export function meetingPayload(id) {
     startedAt: iso(m.started_at),
     endedAt: iso(m.ended_at),
     recordedOn: m.sync_device || deviceName(),
-    transcriptSource: enhanced ? "audio+captions" : "captions",
+    transcriptSource: { audio: "audio+captions", captions: "captions", google: "google-meet" }[picked.source] || "captions",
     summary: m.summary
       ? { headline: s.headline || null, tldr: s.tldr || null, keyPoints: s.key_points || [], decisions: s.decisions || [], openQuestions: s.open_questions || [] }
       : null,

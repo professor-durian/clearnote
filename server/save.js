@@ -17,6 +17,7 @@ import * as drive from "./drive.js";
 import { connectionStatus } from "./google.js";
 import { FFMPEG_BIN } from "./transcribe.js";
 import { meetingRule } from "./rules.js";
+import { chosenTranscript, TRANSCRIPT_LABEL } from "./transcripts.js";
 
 const run = promisify(execFile);
 
@@ -165,12 +166,19 @@ export function notesTabs(m, audio = {}, myName = "") {
       else if (where.path) notes.push(P(`${AUDIO_LABELS[part] || part}: ${where.path}`));
     }
   }
-  notes.push(P(`Transcript source: ${RECORD_TYPE[m.recordType] || RECORD_TYPE.captions}. Made by ClearNote.`));
+  // The transcript in use for this capture, handed in by the caller; a bare
+  // capture object falls back to audio, then captions.
+  const picked = m.picked || {
+    source: m.mergedLines?.length ? "audio" : m.segments?.length ? "captions" : null,
+    lines: m.mergedLines?.length
+      ? m.mergedLines.map((l) => ({ speaker: l.speaker, text: l.text, startMs: l.startMs, inferred: l.inferred }))
+      : (m.segments || []).map((sg) => ({ speaker: sg.speaker, text: sg.text, startMs: sg.start_ms })),
+  };
+  const txSource = picked.source;
+  notes.push(P(`Transcript: ${txSource ? TRANSCRIPT_LABEL[txSource].toLowerCase() : "none"}${txSource === "audio" ? ` (${(RECORD_TYPE[m.recordType] || "").toLowerCase() || "transcribed by ClearNote"})` : ""}. Notes made by ClearNote.`));
 
   const transcript = [P(config.get("tabTranscriptName") || "Transcript", { style: "HEADING_1" })];
-  const lines = m.mergedLines?.length
-    ? m.mergedLines.map((l) => ({ speaker: l.speaker, text: l.text, startMs: l.startMs, inferred: l.inferred }))
-    : (m.segments || []).map((sg) => ({ speaker: sg.speaker, text: sg.text, startMs: sg.start_ms }));
+  const lines = picked.lines;
   if (!lines.length) transcript.push(P("Nothing was captured."));
   for (const l of lines) {
     const head = `[${clock(l.startMs)}] ${who(l.speaker)}${l.inferred ? " (likely)" : ""}: `;
@@ -266,7 +274,7 @@ export async function saveMeeting(meetingId, asked = null) {
   const job = (async () => {
     const meeting = getMeeting(meetingId);
     if (!meeting || !meeting.ended_at) return;
-    const m = { ...meeting, ...audioFields(meetingId) };
+    const m = { ...meeting, ...audioFields(meetingId), picked: chosenTranscript(meetingId) };
     // Settings say where; the meeting's rule says whether.
     const decision = meetingRule(meeting);
     // A notes Doc you made by hand for this meeting keeps following its edits.

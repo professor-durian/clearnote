@@ -35,6 +35,7 @@ import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAu
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
 import { meetingDynamics, personDynamics } from "./dynamics.js";
 import { geminiRound, geminiStatus, geminiFor, startGemini, onGeminiLinked } from "./gemini.js";
+import { chosenTranscript, transcriptState, setTranscriptChoice } from "./transcripts.js";
 import { contactsRound, contactsStatus, startContacts, applyStored as applyStoredContacts } from "./contacts.js";
 import { syncNow, syncState, startSyncLoop, markDeleted, onMeetingReceived, onMeetingRemoved, setProfileSource } from "./sync.js";
 import { versionInfo, checkForUpdate, updateState, applyUpdate, startUpdateChecks } from "./update.js";
@@ -644,6 +645,8 @@ async function summarize(meetingId, template) {
 
 // Meetings where you asked for a summary by hand, overriding a rule.
 const forceSummary = new Set();
+// ...and, when you named one, which transcript to write it from.
+const summaryFrom = new Map();
 
 {
   const cols = db.prepare(`PRAGMA table_info(meetings)`).all().map((c) => c.name);
@@ -702,14 +705,10 @@ async function summarizeOnly(meetingId, template) {
     return;
   }
   forceSummary.delete(meetingId);
-  let segments = getSegments(meetingId);
-  if (meeting.merged_json) {
-    // The enhanced transcript (audio + captions) when there is one: it's the
-    // more accurate, and it's the only one for a website recorded by audio.
-    segments = JSON.parse(meeting.merged_json).map((l, i) => ({
-      id: i, seq: i, speaker: l.speaker, text: l.text, start_ms: l.startMs, end_ms: l.endMs,
-    }));
-  }
+  // The transcript in use for this capture, or the one you named just now.
+  const picked = chosenTranscript(meetingId, summaryFrom.get(meetingId));
+  summaryFrom.delete(meetingId);
+  const segments = picked.lines.map((l, i) => ({ id: i, seq: i, speaker: l.speaker, text: l.text, start_ms: l.startMs, end_ms: l.endMs }));
   if (!segments.length) {
     const hasAudio = db.prepare(`SELECT 1 FROM audio_tracks WHERE meeting_id = ? AND bytes > 0`).get(meetingId);
     if (hasAudio) {
@@ -734,7 +733,8 @@ async function summarizeOnly(meetingId, template) {
   const context = { event, attendees: event?.attendees || [], profiles: people.profilesForMeeting(meetingId) };
   try {
     const analysis = await analyzeMeeting(meeting, segments, template, context);
-    saveAnalysis(meetingId, { ...analysis, source: meeting.merged_json ? "enhanced" : "captions" });
+    // Recorded with the summary: which transcript it was written from.
+    saveAnalysis(meetingId, { ...analysis, source: { audio: "enhanced", captions: "captions", google: "google" }[picked.source] || "captions" });
     console.log(
       `[clearnote] summarized "${meeting.title}": ${analysis.actionItems.length} action items, ` +
         `${analysis.usage?.input_tokens ?? "?"} in / ${analysis.usage?.output_tokens ?? "?"} out`,
@@ -751,6 +751,7 @@ app.post(
     const id = resolveMeetingId(req.params.id);
     if (!id) return res.status(404).json({ error: "unknown meeting" });
     forceSummary.add(id);
+    if (req.body?.from) summaryFrom.set(id, String(req.body.from));
     await summarize(id, req.body?.template);
     res.json(getMeeting(id));
   }),
@@ -822,6 +823,7 @@ app.get(
       dynamics: meetingDynamics(m.id),
       hasCaptions: !!db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(m.id),
       gemini: geminiFor(m.id),
+      transcripts: transcriptState(m.id),
     });
   }),
 );
@@ -853,7 +855,12 @@ app.delete(
 app.patch(
   "/api/meetings/:id",
   wrap((req, res) => {
-    const { title, notes } = req.body || {};
+    const { title, notes, transcriptChoice } = req.body || {};
+    if (transcriptChoice !== undefined) {
+      // The notes Doc and anything sent on follow the transcript in use.
+      setTranscriptChoice(req.params.id, transcriptChoice);
+      scheduleSave(req.params.id, 1000);
+    }
     if (title !== undefined) {
       db.prepare(`UPDATE meetings SET title = ?, title_is_generic = 0 WHERE id = ?`).run(
         title,
