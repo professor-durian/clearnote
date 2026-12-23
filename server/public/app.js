@@ -196,6 +196,7 @@ function wireMenus(byId) {
 // ------------------------------------------------------------ captures list
 
 let listFilter = "all";
+let listSort = { key: "when", dir: -1 }; // newest first
 let sourceFilter = "all";
 
 // Where a capture came from. Calls have attendees; the rest don't.
@@ -253,7 +254,34 @@ async function renderList({ q, tag: tagName, person } = {}) {
   const bySource = (m) =>
     sourceFilter === "all" ||
     (sourceFilter === "calls" ? isCallCapture(m) : (SOURCES[m.platform] ? m.platform : "web") === sourceFilter);
-  const shown = all.filter((m) => filters[listFilter][1](m) && bySource(m));
+  // One line per capture, like a spreadsheet: every cell is cut off with "…"
+  // (hover shows the rest), and any column sorts.
+  const about = (m) => m.summary?.headline || m.summary?.tldr || "";
+  const peopleOf = (m) => (!isCallCapture(m) ? [] : m.people?.length ? m.people.map((p) => p.name) : m.participants || []);
+  const cols = [
+    ["title", "Capture", (m) => (m.title || "").toLowerCase()],
+    ["about", "Description", (m) => about(m).toLowerCase()],
+    ["source", "Source", (m) => sourceOf(m)],
+    ["when", "When", (m) => m.started_at || 0],
+    ["length", "Length", (m) => (m.ended_at ? m.ended_at - m.started_at : 0)],
+    ["people", "People", (m) => peopleOf(m).join(", ").toLowerCase()],
+    ["transcript", "Transcript", (m) => statusOf(m).transcript[0]],
+    ["audio", "Audio", (m) => (m.hasAudio ? 1 : 0)],
+    ["summary", "Summary", (m) => statusOf(m).summary[0]],
+    ["drive", "Drive", (m) => statusOf(m).drive[0]],
+  ];
+  const sortBy = (cols.find((c) => c[0] === listSort.key) || cols[3])[2];
+  const shown = all
+    .filter((m) => filters[listFilter][1](m) && bySource(m))
+    .sort((a, b) => {
+      const x = sortBy(a);
+      const y = sortBy(b);
+      const blank = (v) => v === "" || v === 0;
+      // Blanks go last whichever way the column is sorted.
+      if (blank(x) !== blank(y)) return blank(x) ? 1 : -1;
+      if (x !== y) return (x < y ? -1 : 1) * listSort.dir;
+      return (b.started_at || 0) - (a.started_at || 0); // ties: newest first
+    });
   const counts = (k) => all.filter((m) => (k === "calls" ? isCallCapture(m) : (SOURCES[m.platform] ? m.platform : "web") === k)).length;
   const sourcePicker = `<sl-select id="sfilter" size="small" value="${sourceFilter}" style="min-width:200px" hoist>
       <sl-option value="all">All sources (${all.length})</sl-option>
@@ -275,10 +303,19 @@ async function renderList({ q, tag: tagName, person } = {}) {
         ${Object.entries(filters).map(([k, [label]]) => `<sl-radio-button value="${k}">${label}</sl-radio-button>`).join("")}
       </sl-radio-group>
     </div>
-    <div class="tablebox">
+    <div class="tablebox widelist">
       <table class="meetings">
+        <colgroup>
+          <col style="width:210px"><col><col style="width:124px"><col style="width:178px"><col style="width:92px"><col style="width:180px">
+          <col style="width:148px"><col style="width:100px"><col style="width:88px"><col style="width:124px"><col style="width:44px">
+        </colgroup>
         <thead><tr>
-          <th>Capture</th><th>Source</th><th>When</th><th>People</th><th>Transcript</th><th>Audio</th><th>Summary</th><th>Drive</th><th><span class="sr">Actions</span></th>
+          ${cols
+            .map(
+              ([key, label]) =>
+                `<th data-sort="${key}" aria-sort="${listSort.key === key ? (listSort.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button">${label}<span class="arrow">${listSort.key === key ? (listSort.dir > 0 ? "↑" : "↓") : ""}</span></button></th>`,
+            )
+            .join("")}<th><span class="sr">Actions</span></th>
         </tr></thead>
         <tbody>
           ${
@@ -286,32 +323,31 @@ async function renderList({ q, tag: tagName, person } = {}) {
               ? shown
                   .map((m) => {
                     const st = statusOf(m);
+                    const title = m.title || `Untitled ${noun(m)}`;
+                    const who = peopleOf(m);
                     return `<tr>
-                      <td>
-                        <a class="mtitle" href="#/m/${esc(m.id)}">${esc(m.title || `Untitled ${noun(m)}`)}</a>
-                        ${m.summary?.headline ? `<div class="headline">${esc(m.summary.headline)}</div>` : ""}
-                      </td>
+                      <td title="${esc(title)}"><a class="mtitle" href="#/m/${esc(m.id)}">${esc(title)}</a></td>
+                      <td class="muted" title="${esc(about(m))}">${about(m) ? esc(about(m)) : "—"}</td>
                       <td>${tag(sourceOf(m), "neutral")}</td>
-                      <td style="white-space:nowrap">${when(m.started_at)}<div class="muted small">${duration(m)}${m.sync_device ? ` · ${esc(m.sync_device)}` : ""}</div></td>
-                      <td>${
-                        !isCallCapture(m)
+                      <td title="${m.sync_device ? `Captured on ${esc(m.sync_device)}` : ""}">${when(m.started_at)}</td>
+                      <td class="muted">${duration(m) || "—"}</td>
+                      <td title="${esc(who.join(", "))}">${
+                        !who.length
                           ? `<span class="muted">—</span>`
-                          : m.people?.length
-                          ? m.people.slice(0, 3).map((p) => `<a href="#/people/${p.id}" class="plink">${esc(p.name)}</a>`).join(", ") +
-                            (m.people.length > 3 ? ` <span class="muted">+${m.people.length - 3}</span>` : "")
-                          : m.participants.length
-                            ? esc(m.participants.slice(0, 3).join(", "))
-                            : `<span class="muted">—</span>`
+                          : m.people?.length && isCallCapture(m)
+                            ? m.people.slice(0, 3).map((p) => `<a href="#/people/${p.id}" class="plink">${esc(p.name)}</a>`).join(", ") +
+                              (m.people.length > 3 ? ` <span class="muted">+${m.people.length - 3}</span>` : "")
+                            : esc(who.slice(0, 3).join(", "))
                       }</td>
                       <td>${tag(...st.transcript)}</td>
                       <td>${m.hasAudio ? tag("Recorded", "neutral") : `<span class="muted">—</span>`}</td>
                       <td>${tag(...st.summary)}</td>
                       <td>${m.saved?.error ? `<sl-tooltip content="${esc(m.saved.error)}">${tag(...st.drive)}</sl-tooltip>` : tag(...st.drive)}</td>
-                      <td style="text-align:right">${actionMenu(m)}</td>
+                      <td class="act">${actionMenu(m)}</td>
                     </tr>`;
                   })
                   .join("")
-              : `<tr><td colspan="9" class="muted" style="padding:24px 16px">Nothing in this view.</td></tr>`
+              : `<tr><td colspan="11" class="muted" style="padding:24px 16px">Nothing in this view.</td></tr>`
           }
         </tbody>
       </table>
@@ -321,6 +357,14 @@ async function renderList({ q, tag: tagName, person } = {}) {
     listFilter = e.target.value;
     route();
   });
+  view.querySelectorAll("th[data-sort] button").forEach((b) =>
+    b.addEventListener("click", () => {
+      const key = b.parentElement.dataset.sort;
+      // First click: A to Z for text, newest or longest first for the rest.
+      listSort = listSort.key === key ? { key, dir: -listSort.dir } : { key, dir: ["when", "length", "audio"].includes(key) ? -1 : 1 };
+      route();
+    }),
+  );
   document.getElementById("sfilter").addEventListener("sl-change", (e) => {
     sourceFilter = e.target.value;
     route();
