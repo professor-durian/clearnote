@@ -429,6 +429,12 @@ function refreshSoon() {
 
 // ----------------------------------------------------------- meeting page
 
+// What each transcript version is, shown beside the version picker.
+const TX_HINTS = {
+  audio: (m) => RECORD_TYPE[m.recordType] || "",
+  captions: (m) => (m.recordType === "gemini" ? "Written by Google Meet. ClearNote captured none of its own on this call." : "Click a line to fix it. Use the pencil to rename a speaker everywhere."),
+  google: () => "Written by Google Meet, from its notes Doc. Times within each few minutes are estimates.",
+};
 const RECORD_TYPE = {
   merged: "Enhanced: words from the audio, speakers from the captions",
   partial: "Audio for part of the call, captions for the rest",
@@ -703,23 +709,43 @@ function transcriptPanel(m) {
       </div>`,
     )
     .join("");
+  const google = (m.gemini?.transcript || [])
+    .map(
+      (l) => `<div class="line">
+        <span class="ts">${clock(l.startMs)}</span>
+        <div><div class="sp">${esc(l.speaker)}</div><div class="say">${esc(l.text)}</div></div>
+      </div>`,
+    )
+    .join("");
+  // Every transcript this capture has, best first. The first is the one
+  // summaries, the notes Doc and Copy use.
+  const fromGoogle = m.recordType === "gemini";
+  const versions = [
+    audio && ["audio", "Enhanced · from the recorded audio", RECORD_TYPE[m.recordType] || ""],
+    m.segments.length &&
+      (fromGoogle
+        ? ["captions", "Google Meet's transcript", "Written by Google Meet. ClearNote captured none of its own on this call."]
+        : ["captions", "Captions · captured by ClearNote during the call", "Click a line to fix it. Use the pencil to rename a speaker everywhere."]),
+    google && ["google", "Google Meet's transcript", "Written by Google Meet, from its notes Doc. Times within each few minutes are estimates."],
+  ].filter(Boolean);
+  const body = {
+    audio: `<div data-tx="audio">${audio}</div>`,
+    captions: `<div data-tx="captions" class="tx">${captions}</div>`,
+    google: `<div data-tx="google">${google}</div>`,
+  };
+  if (!versions.length) return `<section class="panel"><p class="muted small" style="margin:0">No transcript: no captions were captured and no audio was transcribed.</p></section>`;
   return `<section class="panel">
-    ${
-      audio
-        ? `<div class="row" style="margin-bottom:8px">
-             <sl-radio-group id="txmode" value="audio" size="small">
-               <sl-radio-button value="audio">Enhanced</sl-radio-button>
-               <sl-radio-button value="captions">Captions only</sl-radio-button>
-             </sl-radio-group>
-             <span class="muted small" id="txhint">${esc(RECORD_TYPE[m.recordType] || "")}</span>
-           </div>
-           <div id="tx-audio">${audio}</div>
-           <div id="tx-captions" class="tx" hidden>
-             <p class="muted small">Click a line to fix it. Use the pencil to rename a speaker everywhere.</p>${captions}</div>`
-        : `<p class="muted small" style="margin:0 0 6px">${
-            m.segments.length ? "Click a line to fix it. Use the pencil to rename a speaker everywhere." : "No captions were captured."
-          }</p><div class="tx">${captions}</div>`
-    }
+    <div class="row" style="margin-bottom:10px;align-items:center">
+      ${
+        versions.length > 1
+          ? `<sl-select id="txver" size="small" hoist style="min-width:340px" value="${versions[0][0]}" aria-label="Transcript version">
+               ${versions.map(([k, label], i) => `<sl-option value="${k}">${esc(label)}${i === 0 ? " (in use)" : ""}</sl-option>`).join("")}
+             </sl-select>`
+          : `<strong class="small">${esc(versions[0][1])}</strong>`
+      }
+      <span class="muted small" id="txhint">${esc(versions[0][2])}</span>
+    </div>
+    ${versions.map(([k], i) => body[k].replace("<div ", `<div ${i === 0 ? "" : "hidden "}`)).join("")}
   </section>`;
 }
 
@@ -818,11 +844,11 @@ function wireMeeting(m) {
 
   document.getElementById("pick-event").onclick = () => openEventPicker(m);
 
-  const mode = document.getElementById("txmode");
-  if (mode) {
-    mode.addEventListener("sl-change", () => {
-      document.getElementById("tx-audio").hidden = mode.value !== "audio";
-      document.getElementById("tx-captions").hidden = mode.value !== "captions";
+  const ver = document.getElementById("txver");
+  if (ver) {
+    ver.addEventListener("sl-change", () => {
+      for (const el of view.querySelectorAll("[data-tx]")) el.hidden = el.dataset.tx !== ver.value;
+      document.getElementById("txhint").textContent = TX_HINTS[ver.value](m);
     });
   }
 

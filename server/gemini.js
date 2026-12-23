@@ -467,10 +467,17 @@ export function geminiStatus() {
 
 /** What a capture's page needs: the Doc's link, and the people Gemini listed. */
 export function geminiFor(meetingId) {
-  const m = db.prepare(`SELECT gemini_doc_id FROM meetings WHERE id = ?`).get(meetingId);
+  const m = db.prepare(`SELECT gemini_doc_id, record_type FROM meetings WHERE id = ?`).get(meetingId);
   if (!m?.gemini_doc_id) return null;
   const note = db.prepare(`SELECT parsed_json FROM gemini_notes WHERE file_id = ?`).get(m.gemini_doc_id);
-  return { url: docUrl(m.gemini_doc_id), attendees: note?.parsed_json ? JSON.parse(note.parsed_json).attendees || [] : [] };
+  const parsed = note?.parsed_json ? JSON.parse(note.parsed_json) : {};
+  return {
+    url: docUrl(m.gemini_doc_id),
+    attendees: parsed.attendees || [],
+    // Meet's own transcript, to read beside ClearNote's. Where it already is
+    // the capture's transcript (ClearNote had none), it isn't repeated.
+    transcript: m.record_type === "gemini" ? [] : parsed.transcript || [],
+  };
 }
 
 let timer = null;
