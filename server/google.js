@@ -92,15 +92,21 @@ export function disconnect() {
 
 // -------------------------------------------------------------------- OAuth
 
-export function authUrl(state, { driveRead = false } = {}) {
-  // Once granted, Drive reading is asked for again on every reconnect, so a
-  // routine reconnect doesn't quietly drop it.
-  const had = String(account()?.scope || "").includes(DRIVE_READ_SCOPE);
+export const CONTACTS_SCOPES = ["https://www.googleapis.com/auth/contacts.readonly", "https://www.googleapis.com/auth/contacts.other.readonly"];
+
+export function authUrl(state, { driveRead = false, contacts = false } = {}) {
+  // Once granted, an optional permission is asked for again on every
+  // reconnect, so a routine reconnect doesn't quietly drop it.
+  const granted = String(account()?.scope || "").split(/\s+/);
+  const had = granted.includes(DRIVE_READ_SCOPE);
+  const extra = [];
+  if (driveRead || had) extra.push(DRIVE_READ_SCOPE);
+  if (contacts || granted.includes(CONTACTS_SCOPES[0])) extra.push(...CONTACTS_SCOPES);
   const params = new URLSearchParams({
     client_id: clientId(),
     redirect_uri: redirectUri(),
     response_type: "code",
-    scope: driveRead || had ? `${SCOPE} ${DRIVE_READ_SCOPE}` : SCOPE,
+    scope: [SCOPE, ...extra].join(" "),
     // offline + consent so a refresh token comes back even on a re-connect.
     access_type: "offline",
     prompt: "consent",

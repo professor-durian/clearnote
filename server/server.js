@@ -35,6 +35,7 @@ import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAu
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
 import { meetingDynamics, personDynamics } from "./dynamics.js";
 import { geminiRound, geminiStatus, geminiFor, startGemini, onGeminiLinked } from "./gemini.js";
+import { contactsRound, contactsStatus, startContacts, applyStored as applyStoredContacts } from "./contacts.js";
 import { syncNow, syncState, startSyncLoop, markDeleted, onMeetingReceived, onMeetingRemoved, setProfileSource } from "./sync.js";
 import { versionInfo, checkForUpdate, updateState, applyUpdate, startUpdateChecks } from "./update.js";
 import { deliver, sendTest, webhookStatus, webhookRound, startWebhookLoop, resetDeliveries, captureDeleted, linkedRecord } from "./webhook.js";
@@ -470,6 +471,16 @@ async function matchToCalendar(meetingId) {
 
 app.get("/api/google/status", wrap((_req, res) => res.json(google.connectionStatus())));
 
+// Google Contacts: names, companies and roles for the People list.
+app.get("/api/contacts", wrap((_req, res) => res.json(contactsStatus())));
+app.post(
+  "/api/contacts/sync",
+  wrap(async (_req, res) => {
+    const r = await contactsRound();
+    res.json({ ...r, ...contactsStatus() });
+  }),
+);
+
 // Google Meet's own notes (Gemini): what's linked, and a look for more.
 app.get("/api/gemini", wrap((_req, res) => res.json(geminiStatus())));
 app.post(
@@ -514,7 +525,8 @@ app.get(
     oauthStates.add(state);
     setTimeout(() => oauthStates.delete(state), 10 * 60 * 1000);
     // ?driveRead=1: also ask to read Drive, for Google Meet's Gemini notes.
-    res.redirect(google.authUrl(state, { driveRead: req.query.driveRead === "1" }));
+    // ?contacts=1: also ask to read Google Contacts, to tidy People.
+    res.redirect(google.authUrl(state, { driveRead: req.query.driveRead === "1", contacts: req.query.contacts === "1" }));
   }),
 );
 
@@ -960,6 +972,7 @@ if (!process.env.NODE_TEST_CONTEXT && !process.env.CLEARNOTE_NO_BACKGROUND) {
   if (google.connectionStatus().drive) drive.tidyFolders().catch((err) => console.warn(`[clearnote] Drive folder tidy-up failed: ${err.message}`));
   startSyncLoop(2 * 60 * 1000);
   startGemini();
+  startContacts();
   setTimeout(endAbandoned, 20_000);
   setInterval(endAbandoned, 10 * 60_000);
   startWebhookLoop();
@@ -972,6 +985,7 @@ setTimeout(() => {
       people.learnSelfNames(JSON.parse(r.parsed_json).attendees);
     }
     people.syncAllPeople();
+    applyStoredContacts();
   } catch (err) {
     console.warn(`[clearnote] people backfill failed: ${err.message}`);
   }

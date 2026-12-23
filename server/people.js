@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS people (
   hidden     INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS person_emails (
+  email     TEXT PRIMARY KEY,                -- a second address someone uses
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS person_aliases (
   alias     TEXT PRIMARY KEY,                -- normalised name
   person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE
@@ -55,7 +59,11 @@ export const norm = (s) =>
     .replace(/\s+/g, " ")
     .trim();
 
-const byEmail = db.prepare(`SELECT * FROM people WHERE email = ?`);
+const byMainEmail = db.prepare(`SELECT * FROM people WHERE email = ?`);
+const byOtherEmail = db.prepare(`SELECT p.* FROM person_emails e JOIN people p ON p.id = e.person_id WHERE e.email = ?`);
+// Someone's main address, or another one they're known to use.
+const byEmail = { get: (e) => byMainEmail.get(e) || byOtherEmail.get(e) };
+const addEmail = db.prepare(`INSERT OR REPLACE INTO person_emails (email, person_id) VALUES (?, ?)`);
 const byAlias = db.prepare(`SELECT p.* FROM person_aliases a JOIN people p ON p.id = a.person_id WHERE a.alias = ?`);
 const addAlias = db.prepare(`INSERT OR IGNORE INTO person_aliases (alias, person_id) VALUES (?, ?)`);
 const insertPerson = db.prepare(`INSERT INTO people (name, email, created_at) VALUES (?, ?, ?)`);
@@ -280,14 +288,95 @@ export function mergePeople(fromId, intoId) {
       }
     }
     db.prepare(`UPDATE person_aliases SET person_id = ? WHERE person_id = ?`).run(intoId, fromId);
+    db.prepare(`UPDATE person_emails SET person_id = ? WHERE person_id = ?`).run(intoId, fromId);
     addAlias.run(norm(from.name), intoId);
     db.prepare(`DELETE FROM people WHERE id = ?`).run(fromId);
     if (!into.email && from.email) db.prepare(`UPDATE people SET email = ? WHERE id = ?`).run(from.email, intoId);
+    // Both had an address: keep the second, so later calls from it land here too.
+    else if (from.email && from.email !== into.email) addEmail.run(from.email, intoId);
     // Keep what was noted about the person being folded in, where the other has nothing.
     for (const k of ["role", "company", "notes"]) {
       if (!into[k] && from[k]) db.prepare(`UPDATE people SET ${k} = ?, profile_at = ? WHERE id = ?`).run(from[k], Date.now(), intoId);
     }
   })();
+}
+
+/**
+ * Tidy People from an address book: [{email, name, company, title, card}].
+ * - two people who are one contact card become one;
+ * - someone known only by their address takes the contact's name;
+ * - an empty company or role is filled (what you typed is never replaced);
+ * - someone known only by a full name gets the address of the one contact
+ *   with exactly that name.
+ */
+export function applyContacts(contacts = []) {
+  const out = { named: 0, profiled: 0, merged: 0, linked: 0 };
+  const letters = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const calls = (id) => db.prepare(`SELECT COUNT(*) n FROM meeting_people WHERE person_id = ?`).get(id).n;
+  const list = contacts.filter((c) => c?.email && !isSelf(null, c.email));
+  db.transaction(() => {
+    const cards = new Map();
+    for (const c of list) {
+      if (!c.card) continue;
+      if (!cards.has(c.card)) cards.set(c.card, []);
+      cards.get(c.card).push(c.email);
+    }
+    for (const emails of cards.values()) {
+      if (emails.length < 2) continue;
+      const found = new Map();
+      for (const e of emails) {
+        const p = byEmail.get(e);
+        if (p) found.set(p.id, p);
+      }
+      if (!found.size) continue;
+      const [keep, ...rest] = [...found.values()].sort((a, b) => calls(b.id) - calls(a.id));
+      for (const r of rest) {
+        mergePeople(r.id, keep.id);
+        out.merged++;
+      }
+      for (const e of emails) if (e !== keep.email) addEmail.run(e, keep.id);
+    }
+    for (const c of list) {
+      const p = byEmail.get(c.email);
+      if (!p) continue;
+      const local = (p.email || c.email).split("@")[0];
+      const guessed = !p.name || /@/.test(p.name) || letters(p.name) === letters(local);
+      if (c.name && guessed && p.name !== c.name) {
+        db.prepare(`UPDATE people SET name = ? WHERE id = ?`).run(c.name, p.id);
+        addAlias.run(norm(c.name), p.id);
+        out.named++;
+      }
+      const fill = {};
+      if (!p.company && c.company) fill.company = c.company;
+      if (!p.role && c.title) fill.role = c.title;
+      if (Object.keys(fill).length) {
+        for (const [k, v] of Object.entries(fill)) db.prepare(`UPDATE people SET ${k} = ? WHERE id = ?`).run(String(v).slice(0, 120), p.id);
+        db.prepare(`UPDATE people SET profile_at = ? WHERE id = ?`).run(Date.now(), p.id);
+        out.profiled++;
+      }
+    }
+    // Known by a full name only: the one contact with exactly that name.
+    const byName = new Map();
+    for (const c of list) {
+      if (!c.name || !/\s/.test(c.name.trim())) continue;
+      const k = norm(c.name);
+      if (!byName.has(k)) byName.set(k, new Set());
+      byName.get(k).add(c.card || c.email);
+    }
+    for (const p of db.prepare(`SELECT * FROM people WHERE email IS NULL`).all()) {
+      if (!/\s/.test(String(p.name || "").trim()) || byName.get(norm(p.name))?.size !== 1) continue;
+      const c = list.find((x) => x.name && norm(x.name) === norm(p.name));
+      const holder = byEmail.get(c.email);
+      if (holder && holder.id !== p.id) {
+        mergePeople(p.id, holder.id);
+        out.merged++;
+      } else if (!holder) {
+        db.prepare(`UPDATE people SET email = ? WHERE id = ?`).run(c.email, p.id);
+        out.linked++;
+      }
+    }
+  })();
+  return out;
 }
 
 /** The people on a call who have a profile: [{name, email, role, company, notes, at}]. */

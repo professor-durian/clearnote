@@ -190,6 +190,27 @@ captured before you set it, rename the speaker from the transcript (click the
   documented flow and the local halves are tested, but no real consent screen
   has been exercised — see **Limits** below.
 
+## Optional Google permissions
+
+Two extra, read-only permissions, each asked for separately in **Settings › Connections** and kept on later reconnects. Neither is needed to use ClearNote.
+
+### Google Meet notes (Gemini)
+
+Needs `drive.readonly`. Google Meet writes its own notes ("Notes by Gemini") for calls you host and saves them in your Drive. ClearNote finds those Docs, links each to the Google Meet capture made at that time, and shows an **Open Gemini notes** button on it. Gemini's summary and next steps are used on the capture at no AI cost; write ClearNote's own summary and Gemini's stays in the version list. Where ClearNote has no transcript of its own, the transcript Meet appends to the Doc is used.
+
+**Also add past Google Meet calls that have Gemini notes** turns each Doc with no capture into one (date, people, summary, transcript; no audio). These are never summarised, saved back to Drive, or sent to a connected app.
+
+### Google Contacts
+
+Needs `contacts.readonly` and `contacts.other.readonly`, and the **People API** enabled in the Google project your client ID belongs to. ClearNote reads names, addresses, company and job title to tidy the People list:
+
+- someone known only by an address takes the contact's name;
+- an empty company or role is filled (what you typed is never replaced);
+- two people who are one contact card become one, and both addresses keep finding them;
+- someone known only by a full name gets the address of the one contact with exactly that name.
+
+Nothing in Google Contacts is changed.
+
 ## Why captions have to be on
 
 Captions **are** the transcription engine. Meet, Zoom and Teams only run speech

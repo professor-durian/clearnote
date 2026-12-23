@@ -996,13 +996,14 @@ async function renderSettings(tabName = "general") {
   const flash = new URLSearchParams(location.hash.split("?")[1] || "").get("google");
   if (flash) tabName = "connections";
   view.innerHTML = loading("Loading settings…");
-  const [cfg, status, audio, sync, ver, gem] = await Promise.all([
+  const [cfg, status, audio, sync, ver, gem, con] = await Promise.all([
     api("/settings"),
     api("/google/status"),
     api("/audio/status").catch(() => null),
     api("/sync").catch(() => null),
     api("/version").catch(() => null),
     api("/gemini").catch(() => null),
+    api("/contacts").catch(() => null),
   ]);
   const syncDevice = sync?.device;
   const v = cfg.values;
@@ -1237,6 +1238,32 @@ async function renderSettings(tabName = "general") {
               <span id="gemlast" class="muted small">${gem ? `${gem.docs} found · ${gem.linked} linked to captures${gem.scannedAt ? ` · last looked ${when(gem.scannedAt)}` : ""}` : ""}</span></div>
           </div>
           <div class="panel stack">
+            <div class="row"><h2 style="margin:0">Google Contacts</h2>${tag(
+              !status.connected ? "Connect Google first" : con?.error ? "Needs attention" : con?.canRead ? "Connected" : "Needs permission",
+              status.connected && con?.canRead && !con?.error ? "success" : "warning",
+            )}</div>
+            <p class="muted" style="margin:0">ClearNote can read your Google Contacts to tidy the People list: the real name for someone known only by
+              their address, their company and job title where you haven't typed one, and one entry for someone with two addresses.
+              It only reads; nothing in Google Contacts is changed.</p>
+            ${
+              status.connected && !con?.canRead
+                ? `<div class="row"><sl-button variant="primary" href="/api/google/connect?contacts=1"><sl-icon slot="prefix" name="google"></sl-icon>Allow reading contacts</sl-button></div>`
+                : ""
+            }
+            ${
+              con?.error
+                ? `<sl-alert variant="warning" open><sl-icon slot="icon" name="exclamation-triangle"></sl-icon>${esc(con.error)}${
+                    /People API/.test(con.error)
+                      ? ` Open <a href="https://console.cloud.google.com/apis/library/people.googleapis.com" target="_blank" rel="noreferrer">the People API page</a> in the Google project your client ID belongs to, click Enable, then look again here.`
+                      : ""
+                  }</sl-alert>`
+                : ""
+            }
+            ${sw("googleContacts", "Use my Google Contacts for People")}
+            <div class="row"><sl-button id="consync" ${status.connected && con?.canRead ? "" : "disabled"}><sl-icon slot="prefix" name="arrow-repeat"></sl-icon>Read contacts now</sl-button>
+              <span id="conlast" class="muted small">${con?.at ? `${con.contacts} addresses read · ${con.matched} match people here · last read ${when(con.at)}` : ""}</span></div>
+          </div>
+          <div class="panel stack">
             <div class="row"><h2 style="margin:0">Your other computers</h2><span id="syncstate"></span></div>
             <p class="muted" style="margin:0">Captures from any of your computers show up on all of them. Each one shares what it captured
               (transcript, summary, next steps, people; not audio) through a "ClearNote sync" folder in your Google Drive. Install ClearNote on the other
@@ -1356,6 +1383,19 @@ async function renderSettings(tabName = "general") {
       : r.reason === "permission"
         ? "Allow reading Drive first."
         : `${r.docs} found · ${r.linked} linked to captures${r.imported ? ` · ${r.imported} past call${r.imported === 1 ? "" : "s"} added just now` : ""}`;
+  };
+  document.getElementById("consync").onclick = async (e) => {
+    e.target.loading = true;
+    await save();
+    const r = await api("/contacts/sync", { method: "POST", body: "{}" }).catch((err) => ({ error: err.message }));
+    e.target.loading = false;
+    if (r.reason === "error" || (r.error && !r.ok)) return renderSettings("connections");
+    document.getElementById("conlast").textContent =
+      r.reason === "permission"
+        ? "Allow reading contacts first."
+        : r.reason === "off"
+          ? "Switched off."
+          : `${r.contacts} addresses read · ${r.named} named, ${r.profiled} profiles filled, ${r.merged} merged, ${r.linked} given an address`;
   };
   document.getElementById("syncnow").onclick = async (e) => {
     e.target.loading = true;
