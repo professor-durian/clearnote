@@ -165,11 +165,17 @@
       const confirmLanguage = async () => {
         const save = await CN.waitFor(
           () => {
-            const b = [...document.querySelectorAll("button")].find((x) => /^\s*save\s*$/i.test(x.textContent || ""));
-            const box = b?.closest("[class*='modal' i],[role='dialog']")?.parentElement?.closest("[class*='modal' i],[role='dialog']") || b?.closest("[class*='modal' i],[role='dialog']");
-            return b && /caption/i.test(box?.textContent || document.body.textContent) ? b : null;
+            // The Save of the caption-language box: Zoom nests several
+            // "modal" wrappers, so look at every one around the button.
+            for (const b of document.querySelectorAll("button")) {
+              if (!/^\s*save\s*$/i.test(b.textContent || "")) continue;
+              for (let box = b.closest("[class*='modal' i],[role='dialog']"); box; box = box.parentElement?.closest("[class*='modal' i],[role='dialog']")) {
+                if (/caption language/i.test(box.textContent || "")) return b;
+              }
+            }
+            return null;
           },
-          { timeout: 3000 },
+          { timeout: 6000 },
         );
         if (save) {
           save.click();

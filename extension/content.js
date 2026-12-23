@@ -302,6 +302,28 @@
     await adapter.waitForJoin();
     clearInterval(launchCheck);
     CN.log(`joined — url now: ${location.href}, key: ${adapter.meetingKey()}`);
+
+    // The capture starts the moment you're in the call, not when captions
+    // first appear: a call whose captions never come on still shows up in
+    // ClearNote, and its audio can still be recorded.
+    // Only one frame owns the session for a given meeting.
+    const meetingKey = adapter.meetingKey();
+    const claim = await send("claimSession", { meetingKey });
+    if (claim.owner === false) {
+      CN.log("another frame already owns this meeting");
+      return;
+    }
+    const startedAt = Date.now();
+    const created = await send("startSession", {
+      meetingKey,
+      platform: adapter.id,
+      platformLabel: adapter.label,
+      title: adapter.meetingTitle(),
+      url: location.href,
+      startedAt,
+    });
+    session = { id: created.sessionId || meetingKey, startedAt };
+    watchForEnd();
     if (isTop) paint({ statusText: "Turning on captions" });
 
     const ok = await adapter.enableCaptions();
@@ -313,7 +335,7 @@
         paint(
           quietButOn
             ? { status: "idle", statusText: "Captions on, waiting for someone to speak", note: "" }
-            : { status: "error", statusText: "Turn on captions in the call to start capturing" },
+            : { status: "error", statusText: "No captions yet: turn them on in the call", note: "The call is in ClearNote, and you can record its audio. Captions will be picked up as soon as they're on." },
         );
       }
       // Keep trying: the user may switch them on by hand.
@@ -321,29 +343,10 @@
         timeout: 0x7fffffff,
         interval: 2000,
       });
-      if (!root) return;
+      if (!root || ended) return;
     }
 
     if (wantHide) hideCaptionOverlayDynamic();
-
-    // Only one frame owns the session for a given meeting.
-    const meetingKey = adapter.meetingKey();
-    const claim = await send("claimSession", { meetingKey });
-    if (claim.owner === false) {
-      CN.log("another frame already owns this meeting");
-      return;
-    }
-
-    const startedAt = Date.now();
-    const created = await send("startSession", {
-      meetingKey,
-      platform: adapter.id,
-      platformLabel: adapter.label,
-      title: adapter.meetingTitle(),
-      url: location.href,
-      startedAt,
-    });
-    session = { id: created.sessionId || meetingKey, startedAt };
 
     segmenter = new CN.Segmenter({
       startedAt,
@@ -365,7 +368,6 @@
         note: "Captions on. To record audio too, click the ClearNote icon in Chrome's toolbar (or press Option+Shift+R).",
       });
     }
-    watchForEnd();
   }
 
   function startObserving() {
