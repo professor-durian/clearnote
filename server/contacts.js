@@ -99,10 +99,14 @@ export function contactsRound() {
       const changed = applyStored();
       kvSet("contacts_at", Date.now());
       kvSet("contacts_error", null);
+      kvSet("contacts_error_url", null);
       console.log(`[clearnote] contacts: ${rows.size} addresses read; ${changed.named} named, ${changed.profiled} profiles filled, ${changed.merged} merged, ${changed.linked} given an address`);
       return { ok: true, ...changed };
     } catch (err) {
       kvSet("contacts_error", explain(err));
+      // Google's message names the exact page for this project: keep the link.
+      const link = /https:\/\/console\.developers\.google\.com\/apis\/api\/people\.googleapis\.com\/overview\?project=\d+/.exec(String(err.message || ""));
+      kvSet("contacts_error_url", link ? link[0] : null);
       console.warn(`[clearnote] contacts: ${err.message}`);
       return { ok: false, reason: "error", error: explain(err) };
     }
@@ -120,7 +124,7 @@ export function contactsStatus() {
   const n = db.prepare(`SELECT COUNT(*) n FROM google_contacts`).get().n;
   const matched = db.prepare(`SELECT COUNT(*) n FROM people p JOIN google_contacts c ON c.email = p.email`).get().n;
   const at = kvGet("contacts_at");
-  return { on: !!config.get("googleContacts"), canRead: canRead(), contacts: n, matched, at: at ? Number(at) : null, error: kvGet("contacts_error") };
+  return { on: !!config.get("googleContacts"), canRead: canRead(), contacts: n, matched, at: at ? Number(at) : null, error: kvGet("contacts_error"), errorUrl: kvGet("contacts_error_url") };
 }
 
 let timer = null;

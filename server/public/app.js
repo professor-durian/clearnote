@@ -1254,7 +1254,7 @@ async function renderSettings(tabName = "general") {
               con?.error
                 ? `<sl-alert variant="warning" open><sl-icon slot="icon" name="exclamation-triangle"></sl-icon>${esc(con.error)}${
                     /People API/.test(con.error)
-                      ? ` Open <a href="https://console.cloud.google.com/apis/library/people.googleapis.com" target="_blank" rel="noreferrer">the People API page</a> in the Google project your client ID belongs to, click Enable, then look again here.`
+                      ? ` Open <a href="${esc(con.errorUrl || "https://console.cloud.google.com/apis/library/people.googleapis.com")}" target="_blank" rel="noreferrer">the People API page</a> for your Google project, click Enable, wait a minute, then click Read contacts now.`
                       : ""
                   }</sl-alert>`
                 : ""
