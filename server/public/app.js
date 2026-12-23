@@ -65,10 +65,10 @@ function statusOf(m) {
   else if (["recording", "transcribing"].includes(m.audioStatus)) transcript = ["Transcribing…", "warning"];
   else if (m.audioStatus === "failed") transcript = ["Audio failed", "danger"];
   else if (m.audioStatus === "waiting") transcript = ["Audio waiting", "warning"];
-  else if (m.recordType === "merged") transcript = ["Enhanced", "primary"];
-  else if (m.recordType === "partial") transcript = ["Enhanced (part)", "primary"];
+  else if (m.recordType === "merged") transcript = ["From audio", "primary"];
+  else if (m.recordType === "partial") transcript = ["From audio (part)", "primary"];
   else if (m.recordType === "gemini") transcript = ["From Google Meet", "neutral"];
-  else transcript = ["Captions only", "neutral"];
+  else transcript = ["From captions", "neutral"];
 
   const s = m.summary || {};
   let summary;
@@ -474,10 +474,10 @@ const TX_HINTS = {
   google: () => "Written by Google Meet, from its notes Doc. Times within each few minutes are estimates.",
 };
 const RECORD_TYPE = {
-  merged: "Enhanced: words from the audio, speakers from the captions",
-  partial: "Audio for part of the call, captions for the rest",
-  captions: "Captions only",
-  gemini: "Transcript by Google Meet",
+  merged: "ClearNote transcribed the recording on this computer. Speaker names come from the captions.",
+  partial: "ClearNote transcribed the recording for the part of the call it covers; the rest is from captions.",
+  captions: "From captions",
+  gemini: "From Google Meet",
 };
 
 async function renderMeeting(id, tabName = "notes") {
@@ -581,7 +581,7 @@ function notesPanel(m) {
                     .reverse()
                     .map(
                       (v) => `<sl-option value="${v.index}">${esc(
-                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · ${v.source === "gemini" ? "by Google Meet (Gemini)" : `from ${v.source === "enhanced" ? "Enhanced transcript" : "captions"}`}`,
+                        `${v.at ? new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Earlier"} · ${v.source === "gemini" ? "Written by Google Meet (Gemini)" : v.source === "enhanced" ? "Written by ClearNote, from the audio transcript" : "Written by ClearNote, from captions"}`,
                       )}</sl-option>`,
                     )
                     .join("")}
@@ -759,12 +759,12 @@ function transcriptPanel(m) {
   // summaries, the notes Doc and Copy use.
   const fromGoogle = m.recordType === "gemini";
   const versions = [
-    audio && ["audio", "Enhanced · from the recorded audio", RECORD_TYPE[m.recordType] || ""],
+    audio && ["audio", m.recordType === "partial" ? "From audio (part of the call) · transcribed by ClearNote" : "From audio · transcribed by ClearNote", RECORD_TYPE[m.recordType] || ""],
     m.segments.length &&
       (fromGoogle
-        ? ["captions", "Google Meet's transcript", "Written by Google Meet. ClearNote captured none of its own on this call."]
-        : ["captions", "Captions · captured by ClearNote during the call", "Click a line to fix it. Use the pencil to rename a speaker everywhere."]),
-    google && ["google", "Google Meet's transcript", "Written by Google Meet, from its notes Doc. Times within each few minutes are estimates."],
+        ? ["captions", "From Google Meet · Google's own transcript", "Written by Google Meet. ClearNote captured none of its own on this call."]
+        : ["captions", "From captions · captured live by ClearNote", "The call's live captions, saved as they appeared. Click a line to fix it. Use the pencil to rename a speaker everywhere."]),
+    google && ["google", "From Google Meet · Google's own transcript", "Written by Google Meet, taken from its notes Doc. Times within each few minutes are estimates."],
   ].filter(Boolean);
   const body = {
     audio: `<div data-tx="audio">${audio}</div>`,
