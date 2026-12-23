@@ -108,6 +108,21 @@ export function resolvePerson(name, email) {
 }
 
 /** Recompute who was in one meeting. Safe to repeat. */
+/**
+ * A list that pairs names with addresses (Google Meet's notes do) shows what
+ * you're called on calls: a name beside one of your own addresses is you.
+ */
+export function learnSelfNames(attendees) {
+  const known = String(config.get("otherNames") || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const add = [];
+  for (const a of attendees || []) {
+    if (!a?.name || !a.email || /@/.test(a.name) || !isSelf(null, a.email) || isSelf(a.name, null)) continue;
+    if (![...known, ...add].some((x) => norm(x) === norm(a.name))) add.push(a.name.trim());
+  }
+  if (add.length) config.update({ otherNames: [...known, ...add].join(", ") });
+  return add;
+}
+
 export function syncMeetingPeople(meetingId) {
   const m = getMeeting(meetingId);
   if (!m) return;
@@ -131,19 +146,6 @@ export function syncMeetingPeople(meetingId) {
     if (!a.email || isSelf(a.name, a.email)) continue;
     const p = resolvePerson(a.name || a.email.split("@")[0], a.email);
     put(p, { invited: 1, response: a.response || null });
-  }
-  // A call imported from Google Meet's notes, with no calendar event to go
-  // by: the people Gemini listed were on it.
-  if (!m.calendarEvent && m.gemini_doc_id) {
-    try {
-      const note = db.prepare(`SELECT parsed_json FROM gemini_notes WHERE file_id = ?`).get(m.gemini_doc_id);
-      for (const a of note?.parsed_json ? JSON.parse(note.parsed_json).attendees || [] : []) {
-        if (!a.email || isSelf(a.name, a.email)) continue;
-        put(resolvePerson(a.name || a.email.split("@")[0], a.email), { invited: 1 });
-      }
-    } catch {
-      /* Gemini notes not set up */
-    }
   }
   if (m.calendarEvent) {
     for (const a of m.calendarEvent.attendees || []) {

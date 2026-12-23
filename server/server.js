@@ -481,6 +481,7 @@ app.post(
 );
 onGeminiLinked((id) => {
   try {
+    people.learnSelfNames(geminiFor(id)?.attendees);
     people.syncMeetingPeople(id);
   } catch (err) {
     console.warn(`[clearnote] people sync failed: ${err.message}`);
@@ -719,7 +720,7 @@ app.post(
 app.get(
   "/api/meetings",
   wrap((req, res) => {
-    let rows = listMeetings({ q: req.query.q, tag: req.query.tag, limit: Number(req.query.limit) || (req.query.person ? 1000 : 60) });
+    let rows = listMeetings({ q: req.query.q, tag: req.query.tag, limit: Number(req.query.limit) || 1000 });
     if (req.query.person) {
       const keep = people.meetingsWithPeople(String(req.query.person).split(","));
       if (keep) rows = rows.filter((m) => keep.has(m.id));
@@ -967,6 +968,9 @@ if (!process.env.NODE_TEST_CONTEXT && !process.env.CLEARNOTE_NO_BACKGROUND) {
 // Build the People list from meetings captured before it existed.
 setTimeout(() => {
   try {
+    for (const r of db.prepare(`SELECT parsed_json FROM gemini_notes WHERE parsed_json IS NOT NULL`).all()) {
+      people.learnSelfNames(JSON.parse(r.parsed_json).attendees);
+    }
     people.syncAllPeople();
   } catch (err) {
     console.warn(`[clearnote] people backfill failed: ${err.message}`);

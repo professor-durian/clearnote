@@ -14,8 +14,9 @@ import { db, linkMeetingToEvent, candidateEvents } from "./db.js";
 import * as config from "./config.js";
 import { call, DRIVE, docUrl } from "./drive.js";
 import { connectionStatus } from "./google.js";
-import { pickMatch } from "./matching.js";
+import { pickMatch, titleSimilarity } from "./matching.js";
 import "./rules.js"; // the rule column on meetings
+import "./audio.js"; // the merged-transcript columns on meetings
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS gemini_notes (
@@ -51,86 +52,148 @@ export function parseName(name) {
 
 const clean = (s) =>
   String(s || "")
+    .replace(/\{#[^}]*\}/g, "") // heading anchors
+    .replace(/^\s*\[[ xX]\]\s*/, "") // checkboxes
     .replace(/\\([\[\]()*_#<>.!-])/g, "$1") // markdown escapes
     .replace(/\*\*|\*|__/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // links: keep the text
     .replace(/\s+/g, " ")
     .trim();
 
-/**
- * Gemini's notes, exported as markdown, into ClearNote's summary shape. The
- * Doc has a short "Quick notes" tab and usually a fuller "Full notes" tab with
- * Summary, Decisions, Next steps and Details; the fuller one is used when it's
- * there. Tolerant by design: a section that isn't found is just left out.
- */
-export function parseNotes(markdown) {
-  const text = String(markdown || "").replace(/\r/g, "");
-  const fullAt = text.search(/^#\s+.*Full notes/im);
-  const body = fullAt >= 0 ? text.slice(fullAt) : text;
-  const lines = body.split("\n");
+const BULLET = /^\s*[-*•]\s+/;
+const boilerplate = (l) => /review gemini|take a short survey|rate the new|want to see more|view the full notes|^\s*tip:|computer generated/i.test(l);
+const heading = (l) => /^(#{1,4})\s*(.*)$/.exec(l);
 
-  // People: "[Name](mailto:a@b.c)" and bare "<a@b.c>", from the invited line.
-  const attendees = [];
+/** "[Name](mailto:a@b.c)" and bare "<a@b.c>" on one line → [{name, email}]. */
+function peopleOn(line) {
+  const out = [];
   const seen = new Set();
-  const who = lines.find((l) => /mailto:|<[^<>\s]+@[^<>\s]+>/.test(l) && !/survey|qualtrics/i.test(l)) || "";
-  for (const m of who.matchAll(/\[([^\]]+)\]\(mailto:([^)\s]+)\)|<([^<>\s]+@[^<>\s]+)>/g)) {
+  for (const m of String(line || "").matchAll(/\[([^\]]+)\]\(mailto:([^)\s]+)\)|<([^<>\s]+@[^<>\s]+)>/g)) {
     const email = (m[2] || m[3]).toLowerCase();
     if (seen.has(email)) continue;
     seen.add(email);
-    attendees.push({ name: m[1] ? clean(m[1]) : null, email });
+    const name = m[1] ? clean(m[1]) : "";
+    out.push({ name: name && !/@/.test(name) ? name : null, email });
   }
+  return out;
+}
 
-  // Sections by heading.
-  const sections = [];
-  let cur = { title: "", lines: [] };
+/** Bullets under a heading, each with the sub-heading it sits under (an owner, "Aligned"). */
+function bulletsUnder(lines) {
+  const out = [];
+  let sub = "";
   for (const l of lines) {
-    const h = /^#{1,4}\s+(.*)$/.exec(l);
-    if (h) {
-      sections.push(cur);
-      cur = { title: clean(h[1]).toLowerCase(), lines: [] };
-    } else cur.lines.push(l);
+    const h = heading(l);
+    if (h) sub = clean(h[2]);
+    else if (BULLET.test(l)) {
+      const text = clean(l.replace(BULLET, ""));
+      if (text && !boilerplate(text)) out.push({ sub, text });
+    }
   }
-  sections.push(cur);
-  const section = (re) => sections.find((s) => re.test(s.title));
-  const bullets = (s) => (s?.lines || []).filter((l) => /^\s*[-*•]\s+/.test(l)).map((l) => clean(l.replace(/^\s*[-*•]\s+/, ""))).filter(Boolean);
-  const boilerplate = (l) => /review gemini|take a short survey|rate the new|want to see more|view the full notes|^tip:/i.test(l);
+  return out;
+}
+
+/** Next steps: under a heading per owner, or older "[Owner] what to do" bullets. */
+function nextSteps(lines) {
+  return bulletsUnder(lines).map(({ sub, text }) => {
+    const m = /^\[([^\]]+)\]\s*(.*)$/.exec(text);
+    if (m) return { owner: m[1].trim(), text: m[2].trim() };
+    return { owner: sub && !/^unassigned$/i.test(sub) ? sub : null, text };
+  });
+}
+
+/**
+ * The transcript Meet appends to its notes: a time heading every few minutes,
+ * then "**Name:** what they said" lines. Times within a block are spread by
+ * length. Returns [{speaker, text, startMs, endMs}] from the start of the call.
+ */
+export function parseTranscript(markdown) {
+  const lines = String(markdown || "").replace(/\r/g, "").split("\n");
+  const at = lines.findIndex((l) => /^#{1,4}\s.*\bTranscript\**\s*$/i.test(l.replace(/\\/g, "")));
+  if (at < 0) return [];
+  const ms = (t) => t.split(":").reduce((a, x) => a * 60 + Number(x), 0) * 1000;
+  const blocks = [];
+  let endMs = null;
+  for (const l of lines.slice(at + 1)) {
+    const ended = /ended after\s+(\d{1,2}:\d{2}:\d{2})/i.exec(l);
+    if (ended) {
+      endMs = ms(ended[1]);
+      continue;
+    }
+    const t = /^#{1,4}\s*\**(\d{1,2}:\d{2}:\d{2})\**/.exec(l);
+    if (t) {
+      blocks.push({ startMs: ms(t[1]), turns: [] });
+      continue;
+    }
+    const say = /^\*\*(.+?):\*\*\s*(.*)$/.exec(l.trim());
+    if (say && blocks.length) {
+      const text = clean(say[2]);
+      if (text) blocks.at(-1).turns.push({ speaker: clean(say[1]), text });
+    }
+  }
+  const out = [];
+  blocks.forEach((b, i) => {
+    const until = blocks[i + 1]?.startMs ?? endMs ?? b.startMs + Math.max(60_000, b.turns.length * 3000);
+    const total = b.turns.reduce((a, t) => a + t.text.length + 10, 0) || 1;
+    let t = b.startMs;
+    for (const turn of b.turns) {
+      const dur = ((turn.text.length + 10) / total) * Math.max(1000, until - b.startMs);
+      out.push({ speaker: turn.speaker, text: turn.text, startMs: Math.round(t), endMs: Math.round(t + dur) });
+      t += dur;
+    }
+  });
+  return out;
+}
+
+/**
+ * Gemini's notes, exported as markdown, into ClearNote's summary shape. The
+ * Doc has short "quick notes" first and usually fuller notes after an
+ * "Invited …" line, with Summary, Decisions, Next steps and Details; the
+ * fuller ones are used when they're there. Tolerant by design: a section that
+ * isn't found is just left out.
+ */
+export function parseNotes(markdown) {
+  let lines = String(markdown || "").replace(/\r/g, "").split("\n");
+  const tx = lines.findIndex((l) => /^#{1,4}\s.*\bTranscript\**\s*$/i.test(l.replace(/\\/g, "")));
+  if (tx >= 0) lines = lines.slice(0, tx);
+
+  const invited = lines.findIndex((l) => /^\s*Invited\b/.test(l));
+  const who = invited >= 0 ? lines[invited] : lines.find((l) => /mailto:|<[^<>\s]+@[^<>\s]+>/.test(l) && !boilerplate(l) && !heading(l)) || "";
+  const attendees = peopleOn(who);
+
+  // Level-3 headings (### Summary, ### Decisions, …) mark the fuller notes.
+  const part = (re) => {
+    const i = lines.findIndex((l) => /^###\s/.test(l) && re.test(clean(heading(l)[2])));
+    if (i < 0) return null;
+    let j = i + 1;
+    while (j < lines.length && !/^###\s/.test(lines[j]) && !/^#\s/.test(lines[j])) j++;
+    return lines.slice(i + 1, j);
+  };
 
   let tldr = "";
   const key_points = [];
-  const summary = section(/^summary$/);
+  let decisions = [];
+  let actionItems = [];
+  const summary = part(/^summary$/i);
   if (summary) {
     // A lead paragraph, then "**Topic**" lines each followed by a paragraph.
-    const paras = summary.lines.join("\n").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-    for (const p of paras) {
+    for (const p of summary.join("\n").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean)) {
       const t = /^\*\*(.+?)\*\*\s*\n([\s\S]+)$/.exec(p);
       if (t) key_points.push(`${clean(t[1])}: ${clean(t[2])}`);
-      else if (!tldr && !boilerplate(p)) tldr = clean(p);
+      else if (!tldr && !boilerplate(p) && !heading(p)) tldr = clean(p);
     }
+    decisions = bulletsUnder(part(/^decisions$/i) || []).map((b) => b.text);
+    actionItems = nextSteps(part(/^next steps$/i) || []);
   } else {
-    // Quick notes only: the paragraph after the people line, then topic bullets.
-    const after = lines.slice(Math.max(0, lines.indexOf(who) + 1));
-    tldr = clean(after.find((l) => l.trim() && !/^#/.test(l) && !/^\s*[-*•]/.test(l) && !boilerplate(l)) || "");
-    for (const s of sections) {
-      if (!s.title || /next steps|quick notes|full notes|details|decisions|summary/.test(s.title)) continue;
-      for (const b of bullets(s)) key_points.push(b);
-    }
+    // Quick notes only: a paragraph after the people line, topic bullets, next steps.
+    const start = Math.max(0, lines.indexOf(who) + 1);
+    const stop = lines.findIndex((l, i) => i >= start && /want to see more/i.test(l));
+    const quick = lines.slice(start, stop < 0 ? undefined : stop);
+    tldr = clean(quick.find((l) => l.trim() && !heading(l) && !BULLET.test(l) && !boilerplate(l)) || "");
+    const ns = quick.findIndex((l) => heading(l) && /^next steps$/i.test(clean(heading(l)[2])));
+    for (const b of bulletsUnder(ns < 0 ? quick : quick.slice(0, ns))) key_points.push(b.text);
+    if (ns >= 0) actionItems = nextSteps(quick.slice(ns + 1));
   }
-
-  // Decisions: bullets under Decisions and its sub-headings (Aligned, …).
-  const decisions = [];
-  const di = sections.findIndex((s) => /^decisions$/.test(s.title));
-  if (di >= 0) {
-    for (let i = di; i < sections.length; i++) {
-      if (i > di && /^(next steps|details|summary)$/.test(sections[i].title)) break;
-      decisions.push(...bullets(sections[i]));
-    }
-  }
-
-  // Next steps: "[Owner] Short title: what to do".
-  const actionItems = bullets(section(/next steps/)).map((b) => {
-    const m = /^\[([^\]]+)\]\s*(.*)$/.exec(b);
-    return m ? { owner: m[1].trim(), text: m[2].trim() } : { owner: null, text: b };
-  });
 
   return {
     summary: { headline: "", tldr, key_points, decisions, open_questions: [], next_meeting: null },
@@ -187,23 +250,35 @@ async function listDocs(since) {
 function captureFor(note) {
   const rows = db
     .prepare(
-      `SELECT id, started_at, ended_at, gemini_doc_id FROM meetings
+      `SELECT id, title, meeting_key, started_at, ended_at, gemini_doc_id FROM meetings
         WHERE platform IN ('google_meet', 'meet') AND started_at BETWEEN ? AND ?
         ORDER BY ABS(started_at - ?) LIMIT 3`,
     )
-    .all(note.started_at - 45 * 60_000, note.started_at + 45 * 60_000, note.started_at);
-  return rows.find((r) => !r.gemini_doc_id || r.gemini_doc_id === note.file_id) || null;
+    .all(note.started_at - 3 * 3600_000, note.started_at + 20 * 60_000, note.started_at);
+  // The Doc carries the call's scheduled start; the capture starts when you
+  // joined. Within a few minutes it's the same call. Further apart, the Doc's
+  // time has to fall inside the capture and the titles have to agree.
+  const fits = (r) => {
+    if (r.meeting_key?.startsWith("gemini-")) return false;
+    const gap = Math.abs(r.started_at - note.started_at);
+    if (gap <= 12 * 60_000) return true;
+    const during = note.started_at >= r.started_at && r.ended_at && note.started_at <= r.ended_at;
+    return during && titleSimilarity(r.title || "", note.title || "") >= 0.6;
+  };
+  return rows.find((r) => (!r.gemini_doc_id || r.gemini_doc_id === note.file_id) && fits(r)) || null;
 }
 
 /** Keep Gemini's summary as a version of the capture's summary; use it if there's none. */
 function attach(meetingId, note, parsed) {
   const m = db.prepare(`SELECT summary_json, summary_versions_json, status FROM meetings WHERE id = ?`).get(meetingId);
   if (!m) return;
-  const versions = (m.summary_versions_json ? JSON.parse(m.summary_versions_json) : []).filter((v) => v.source !== "gemini");
+  const before = m.summary_versions_json ? JSON.parse(m.summary_versions_json) : [];
+  const versions = before.filter((v) => v.source !== "gemini");
   const has = parsed.summary.tldr || parsed.summary.key_points.length;
   if (has) versions.push({ at: note.created_at || Date.now(), source: "gemini", summary: parsed.summary });
   const cur = m.summary_json ? JSON.parse(m.summary_json) : null;
-  const curIsOwn = cur && (cur.tldr || cur.headline) && !versions.some((v) => v.source === "gemini" && JSON.stringify(v.summary) === m.summary_json);
+  // In use and Gemini's (as read now, or as read last time): it follows the Doc.
+  const curIsOwn = cur && (cur.tldr || cur.headline) && ![...before, ...versions].some((v) => v.source === "gemini" && JSON.stringify(v.summary) === m.summary_json);
   const wasGemini = cur && !curIsOwn && (cur.tldr || cur.headline);
   db.prepare(`UPDATE meetings SET gemini_doc_id = ?, summary_versions_json = ? WHERE id = ?`).run(note.file_id, JSON.stringify(versions.slice(-20)), meetingId);
   // No summary of ClearNote's own in use: show Gemini's.
@@ -215,12 +290,52 @@ function attach(meetingId, note, parsed) {
     );
   }
   // Gemini's next steps, unless the capture already has some.
+  db.prepare(`DELETE FROM action_items WHERE meeting_id = ? AND source = 'gemini' AND done = 0`).run(meetingId);
   const n = db.prepare(`SELECT COUNT(*) n FROM action_items WHERE meeting_id = ?`).get(meetingId).n;
   if (!n) {
     const ins = db.prepare(`INSERT INTO action_items (meeting_id, text, owner, source, created_at) VALUES (?, ?, ?, 'gemini', ?)`);
     for (const a of parsed.actionItems) ins.run(meetingId, a.text, a.owner, Date.now());
   }
   db.prepare(`UPDATE gemini_notes SET meeting_id = ? WHERE file_id = ?`).run(meetingId, note.file_id);
+  useTranscript(meetingId, parsed.transcript);
+}
+
+/**
+ * Meet's transcript becomes the capture's transcript when ClearNote has none
+ * of its own (an imported call, or one captured without captions or audio).
+ */
+function useTranscript(meetingId, transcript) {
+  if (!transcript?.length) return;
+  const m = db.prepare(`SELECT merged_json, record_type, started_at, meeting_key FROM meetings WHERE id = ?`).get(meetingId);
+  const own = db.prepare(`SELECT COUNT(*) n FROM segments WHERE meeting_id = ?`).get(meetingId).n;
+  if (m.merged_json || (own && m.record_type !== "gemini")) return;
+  db.transaction(() => {
+    db.prepare(`DELETE FROM segments WHERE meeting_id = ?`).run(meetingId);
+    const ins = db.prepare(`INSERT INTO segments (meeting_id, seq, speaker, text, start_ms, end_ms) VALUES (?, ?, ?, ?, ?, ?)`);
+    transcript.forEach((l, i) => ins.run(meetingId, i, l.speaker, l.text, l.startMs, l.endMs));
+    const who = db.prepare(`INSERT OR IGNORE INTO participants (meeting_id, name) VALUES (?, ?)`);
+    for (const name of new Set(transcript.map((l) => l.speaker))) who.run(meetingId, name);
+    db.prepare(`UPDATE meetings SET record_type = 'gemini' WHERE id = ?`).run(meetingId);
+    // An imported call ends when its transcript does.
+    if (m.meeting_key?.startsWith("gemini-")) db.prepare(`UPDATE meetings SET ended_at = ? WHERE id = ?`).run(m.started_at + transcript.at(-1).endMs, meetingId);
+  })();
+}
+
+/** Undo a link: the Doc was matched to the wrong capture. */
+export function detachNotes(meetingId) {
+  const m = db.prepare(`SELECT summary_json, summary_versions_json, record_type, gemini_doc_id FROM meetings WHERE id = ?`).get(meetingId);
+  if (!m?.gemini_doc_id) return;
+  const all = m.summary_versions_json ? JSON.parse(m.summary_versions_json) : [];
+  const mine = all.filter((v) => v.source !== "gemini");
+  const wasGemini = all.some((v) => v.source === "gemini" && JSON.stringify(v.summary) === m.summary_json);
+  db.prepare(`UPDATE meetings SET gemini_doc_id = NULL, summary_versions_json = ? WHERE id = ?`).run(JSON.stringify(mine), meetingId);
+  if (wasGemini) db.prepare(`UPDATE meetings SET summary_json = ? WHERE id = ?`).run(mine.length ? JSON.stringify(mine.at(-1).summary) : null, meetingId);
+  db.prepare(`DELETE FROM action_items WHERE meeting_id = ? AND source = 'gemini' AND done = 0`).run(meetingId);
+  if (m.record_type === "gemini") {
+    db.prepare(`DELETE FROM segments WHERE meeting_id = ?`).run(meetingId);
+    db.prepare(`UPDATE meetings SET record_type = NULL WHERE id = ?`).run(meetingId);
+  }
+  db.prepare(`UPDATE gemini_notes SET meeting_id = NULL WHERE meeting_id = ?`).run(meetingId);
 }
 
 /** A capture made from a Gemini Doc alone: a past call ClearNote didn't see. */
@@ -258,7 +373,18 @@ function importCapture(note) {
 
 /** Where a Doc goes: its capture, or (when importing) a new one made from it. */
 export function placeFor(note, importing) {
-  const known = note.meeting_id && db.prepare(`SELECT 1 FROM meetings WHERE id = ?`).get(note.meeting_id) ? note.meeting_id : captureFor(note)?.id;
+  let known = note.meeting_id && db.prepare(`SELECT meeting_key FROM meetings WHERE id = ?`).get(note.meeting_id) ? note.meeting_id : null;
+  const best = captureFor(note)?.id || null;
+  if (known && known !== best && !db.prepare(`SELECT meeting_key FROM meetings WHERE id = ?`).get(known).meeting_key?.startsWith("gemini-")) {
+    detachNotes(known); // matched to the wrong call earlier
+    known = null;
+  }
+  if (known && best && known !== best) {
+    // The call was imported before its own capture arrived (from your other computer, say).
+    db.prepare(`DELETE FROM meetings WHERE id = ? AND meeting_key LIKE 'gemini-%'`).run(known);
+    known = null;
+  }
+  known = known || best;
   if (known) return { meetingId: known, fresh: false };
   return importing ? { meetingId: importCapture(note), fresh: true } : { meetingId: null, fresh: false };
 }
@@ -271,6 +397,7 @@ export function onGeminiLinked(fn) {
 }
 
 let running = null;
+let progress = null; // {done, of} while a look is under way
 /**
  * Find new Gemini Docs, read them, and link each to its capture.
  * `full` looks at every Doc, not just those changed since the last look.
@@ -284,12 +411,14 @@ export function geminiRound({ full = false } = {}) {
     const since = full || !state ? 0 : Number(state.value) - 60 * 60_000;
     const startedScan = Date.now();
     await listDocs(since);
+    if (full) db.prepare(`UPDATE gemini_notes SET fetched_at = NULL`).run();
     db.prepare(`INSERT INTO kv (key, value) VALUES ('gemini_scanned_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(String(startedScan));
 
     const importing = !!config.get("geminiImport");
     let linked = 0;
     let imported = 0;
     const todo = db.prepare(`SELECT * FROM gemini_notes WHERE fetched_at IS NULL OR meeting_id IS NULL ORDER BY started_at DESC`).all();
+    let done = 0;
     for (const note of todo) {
       // Meet finishes writing a few minutes after the call: give it time.
       if (Date.now() - (note.modified_at || 0) < 3 * 60_000) continue;
@@ -299,12 +428,13 @@ export function geminiRound({ full = false } = {}) {
         let parsed = note.parsed_json && note.fetched_at ? JSON.parse(note.parsed_json) : null;
         if (!parsed) {
           const md = await (await call(`${DRIVE}/files/${note.file_id}/export?mimeType=${encodeURIComponent("text/markdown")}`)).text();
-          parsed = parseNotes(md);
+          parsed = { ...parseNotes(md), transcript: parseTranscript(md) };
           db.prepare(`UPDATE gemini_notes SET parsed_json = ?, fetched_at = ? WHERE file_id = ?`).run(JSON.stringify(parsed), Date.now(), note.file_id);
         }
         attach(meetingId, note, parsed);
         fresh ? imported++ : linked++;
         onLinked(meetingId);
+        progress = { done: ++done, of: todo.length };
       } catch (err) {
         console.warn(`[clearnote] couldn't read Gemini notes "${note.name}": ${err.message}`);
         if (err.status === 403 || err.status === 401) break;
@@ -312,7 +442,10 @@ export function geminiRound({ full = false } = {}) {
     }
     if (linked || imported) console.log(`[clearnote] Gemini notes: linked ${linked}, imported ${imported}`);
     return { ok: true, linked, imported };
-  })().finally(() => (running = null));
+  })().finally(() => {
+    running = null;
+    progress = null;
+  });
   return running;
 }
 
@@ -328,6 +461,7 @@ export function geminiStatus() {
     linked: n(`SELECT COUNT(*) n FROM gemini_notes WHERE meeting_id IS NOT NULL`),
     unlinked: n(`SELECT COUNT(*) n FROM gemini_notes WHERE meeting_id IS NULL`),
     scannedAt: scanned ? Number(scanned.value) : null,
+    working: running ? progress || { done: 0, of: 0 } : null,
   };
 }
 

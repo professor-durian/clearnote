@@ -356,8 +356,20 @@ export function getMeeting(meetingId) {
     .all(meetingId)
     .map((r) => r.name);
   const event = m.calendar_event_id ? getEvent(m.calendar_event_id) : null;
-  const { spoke, silent } = event
-    ? reconcileParticipants(speakers, event.attendees, {
+  // No calendar event, but Google Meet's own notes list who was invited: a
+  // past call brought in from them. Names and addresses pair up the same way.
+  let invited = event?.attendees || null;
+  if (!invited && m.gemini_doc_id) {
+    try {
+      const note = db.prepare(`SELECT parsed_json FROM gemini_notes WHERE file_id = ?`).get(m.gemini_doc_id);
+      const list = note?.parsed_json ? JSON.parse(note.parsed_json).attendees || [] : [];
+      if (list.length) invited = list.map((a) => ({ email: a.email, name: a.name, response: null }));
+    } catch {
+      /* Gemini notes not set up */
+    }
+  }
+  const { spoke, silent } = invited
+    ? reconcileParticipants(speakers, invited, {
         // Your own addresses: never paired with someone else by elimination.
         mine: [db.prepare(`SELECT email FROM google_account WHERE id = 1`).get()?.email, ...String(config.get("otherEmails") || "").split(/[\s,;]+/)].filter(Boolean),
       })
@@ -387,7 +399,7 @@ export function getMeeting(meetingId) {
   };
 }
 
-export function listMeetings({ limit = 60, tag, q } = {}) {
+export function listMeetings({ limit = 1000, tag, q } = {}) {
   let rows;
   if (q) {
     rows = db

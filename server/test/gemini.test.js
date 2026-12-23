@@ -140,3 +140,151 @@ test("a Doc with no capture is left alone, or imported as a past call when asked
   people.syncMeetingPeople(meetingId);
   assert.ok(people.listPeople().some((p) => p.email === "pat.lindqvist@example.com"), "the people Gemini listed are on the call");
 });
+
+// The layout Meet writes today: no "Full notes" title, next steps as
+// checkboxes under a heading per owner, and the transcript at the end.
+const DOC2 = `*Please **rate the new Quick notes tab** by taking a [short survey](https://example.com/s).*
+
+## 
+
+## **Team Sync**
+
+Dec 22, 2026  
+[pat.lindqvist@example.com](mailto:pat.lindqvist@example.com) [Scott Example](mailto:scott@example.com)
+
+Plans were agreed for the launch.
+
+## **Launch**
+
+* Pat confirmed the date.  
+
+## **Next steps**
+
+## **Pat Lindqvist**
+
+- [ ] **Book the venue** for the launch.
+
+**Want to see more?** [View the full notes]()  
+
+## **Team Sync**
+
+Invited [pat.lindqvist@example.com](mailto:pat.lindqvist@example.com) [Scott Example](mailto:scott@example.com)
+
+Attachments [Team Sync](https://calendar.google.com/calendar/event?eid=abc)
+
+### **Summary**
+
+Plans were agreed for the launch and the budget.
+
+**Launch Date**  
+The launch is set for March.
+
+### **Decisions**
+
+## Aligned
+
+* **Keep The Date** The team decided to keep the date.
+
+### **Next steps**
+
+## **Pat Lindqvist**
+
+- [ ] **Book the venue** for the launch.
+
+## **[Scott Example](mailto:scott@example.com)**
+
+- [ ] **Share the plan** with the team.
+
+## **Unassigned**
+
+- [ ] **Ask about catering** before Friday.
+
+### **Details**
+
+**Launch**: Pat walked through the plan.
+
+## **Team Sync \\- Transcript**
+
+### **00:00:00** {#00:00:00}
+
+**Pat Lindqvist:** Hello there.
+
+**Scott Example:** Hi Pat, shall we start?
+
+### **00:05:00** {#00:05:00}
+
+**Pat Lindqvist:** The date is fine.
+
+### **Transcript ended after 00:06:00**
+`;
+
+test("today's layout: full notes, owners from headings, no survey line or transcript in the summary", () => {
+  const p = gem.parseNotes(DOC2);
+  assert.equal(p.summary.tldr, "Plans were agreed for the launch and the budget.");
+  assert.deepEqual(p.summary.key_points, ["Launch Date: The launch is set for March."]);
+  assert.deepEqual(p.summary.decisions, ["Keep The Date The team decided to keep the date."]);
+  assert.deepEqual(p.actionItems, [
+    { owner: "Pat Lindqvist", text: "Book the venue for the launch." },
+    { owner: "Scott Example", text: "Share the plan with the team." },
+    { owner: null, text: "Ask about catering before Friday." },
+  ]);
+  assert.deepEqual(p.attendees, [{ name: null, email: "pat.lindqvist@example.com" }, { name: "Scott Example", email: "scott@example.com" }]);
+});
+
+test("Meet's transcript is read with speakers and times", () => {
+  const t = gem.parseTranscript(DOC2);
+  assert.deepEqual(t.map((l) => [l.speaker, l.text]), [
+    ["Pat Lindqvist", "Hello there."],
+    ["Scott Example", "Hi Pat, shall we start?"],
+    ["Pat Lindqvist", "The date is fine."],
+  ]);
+  assert.equal(t[0].startMs, 0);
+  assert.ok(t[1].startMs > 0 && t[1].endMs <= 300_000);
+  assert.equal(t[2].startMs, 300_000);
+  assert.equal(t[2].endMs, 360_000);
+  assert.deepEqual(gem.parseTranscript(DOC), []);
+});
+
+test("an imported call takes Meet's transcript; a captured one keeps its own", () => {
+  const at = Date.UTC(2026, 2, 3, 6, 0);
+  const n = note("doc-tx", at);
+  remember(n);
+  const parsed = { ...gem.parseNotes(DOC2), transcript: gem.parseTranscript(DOC2) };
+  const { meetingId } = gem.placeFor(n, true);
+  gem.attachNotes(meetingId, n, parsed);
+  const m = getMeeting(meetingId);
+  assert.equal(m.record_type, "gemini");
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM segments WHERE meeting_id = ?`).get(meetingId).n, 3);
+  assert.equal(m.ended_at, at + 360_000);
+  gem.attachNotes(meetingId, n, parsed); // a second look doesn't double it
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM segments WHERE meeting_id = ?`).get(meetingId).n, 3);
+
+  const at2 = Date.UTC(2026, 2, 4, 6, 0);
+  const own = openMeeting({ meetingKey: "kkk-llll-mmm", platform: "google_meet", platformLabel: "Google Meet", title: "Team Sync", url: "", startedAt: at2 });
+  db.prepare(`INSERT INTO segments (meeting_id, seq, speaker, text, start_ms, end_ms) VALUES (?, 0, 'Pat', 'From captions.', 0, 1000)`).run(own);
+  closeMeeting(own, { endedAt: at2 + 30 * 60_000, speakers: ["Pat"] });
+  const n2 = note("doc-own", at2);
+  remember(n2);
+  gem.attachNotes(own, n2, parsed);
+  assert.deepEqual(db.prepare(`SELECT text FROM segments WHERE meeting_id = ?`).all(own).map((r) => r.text), ["From captions."]);
+});
+
+test("a Doc only links to a call well apart in time when it falls inside it and the titles agree", () => {
+  const at = Date.UTC(2026, 3, 1, 6, 0);
+  const cap = openMeeting({ meetingKey: "nnn-oooo-ppp", platform: "google_meet", platformLabel: "Google Meet", title: "Scott / Scott", url: "", startedAt: at });
+  closeMeeting(cap, { endedAt: at + 90 * 60_000, speakers: [] });
+  const other = { ...note("doc-far", at + 43 * 60_000), title: "Ubolrath / Scott" };
+  remember(other);
+  assert.equal(gem.placeFor(other, false).meetingId, null, "a different call 43 minutes later isn't this capture");
+  const same = { ...note("doc-late", at + 30 * 60_000), title: "Scott / Scott" };
+  remember(same);
+  assert.equal(gem.placeFor(same, false).meetingId, cap);
+});
+
+test("a name listed beside one of your own addresses is learned as you", () => {
+  config.update({ otherEmails: "scott@example.com", otherNames: "" });
+  assert.deepEqual(people.learnSelfNames([{ name: "Scott Example", email: "scott@example.com" }, { name: "Pat Lindqvist", email: "pat.lindqvist@example.com" }, { name: null, email: "scott@example.com" }]), ["Scott Example"]);
+  assert.equal(people.isSelf("Scott Example", null), true);
+  assert.equal(people.isSelf("Pat Lindqvist", null), false);
+  assert.deepEqual(people.learnSelfNames([{ name: "Scott Example", email: "scott@example.com" }]), [], "only once");
+});

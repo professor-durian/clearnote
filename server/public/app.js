@@ -67,6 +67,7 @@ function statusOf(m) {
   else if (m.audioStatus === "waiting") transcript = ["Audio waiting", "warning"];
   else if (m.recordType === "merged") transcript = ["Enhanced", "primary"];
   else if (m.recordType === "partial") transcript = ["Enhanced (part)", "primary"];
+  else if (m.recordType === "gemini") transcript = ["From Google Meet", "neutral"];
   else transcript = ["Captions only", "neutral"];
 
   const s = m.summary || {};
@@ -77,7 +78,8 @@ function statusOf(m) {
   else summary = ["None", "neutral"];
 
   const sv = m.saved || {};
-  const drive = sv.error ? ["Error", "danger"] : sv.savedAt ? ["Saved", "success"] : ["Not saved", "neutral"];
+  // A call with Google Meet's own notes and none of ClearNote's is in Drive already.
+  const drive = sv.error ? ["Error", "danger"] : sv.savedAt ? ["Saved", "success"] : m.gemini_doc_id ? ["Gemini notes", "neutral"] : ["Not saved", "neutral"];
   return { transcript, summary, drive };
 }
 
@@ -243,7 +245,7 @@ async function renderList({ q, tag: tagName, person } = {}) {
   const filters = {
     all: ["All", () => true],
     audio: ["With audio", (m) => m.hasAudio],
-    unsaved: ["Not saved", (m) => !m.saved?.savedAt],
+    unsaved: ["Not saved", (m) => !m.saved?.savedAt && !m.gemini_doc_id],
     problems: ["Problems", (m) => m.audioStatus === "failed" || m.status === "failed" || m.saved?.error],
   };
   // Sources offered: the usual ones, plus any others actually captured.
@@ -353,6 +355,7 @@ const RECORD_TYPE = {
   merged: "Enhanced: words from the audio, speakers from the captions",
   partial: "Audio for part of the call, captions for the rest",
   captions: "Captions only",
+  gemini: "Transcript by Google Meet",
 };
 
 async function renderMeeting(id, tabName = "notes") {
@@ -375,7 +378,7 @@ async function renderMeeting(id, tabName = "notes") {
         <div class="row">
           ${tag(`Transcript: ${st.transcript[0]}`, st.transcript[1])}
           ${tag(`Summary: ${st.summary[0]}`, st.summary[1])}
-          ${tag(m.saved?.savedAt ? `${savedWhat(m.saved)} ${new Date(m.saved.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : m.saved?.error ? "Drive: error" : "Not saved", st.drive[1])}
+          ${tag(m.saved?.savedAt ? `${savedWhat(m.saved)} ${new Date(m.saved.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : m.saved?.error ? "Drive: error" : m.gemini?.url ? "Gemini's notes in Drive" : "Not saved", st.drive[1])}
           ${m.calendarEvent ? tag(`Calendar: ${m.calendarEvent.title}`) : ""}
           ${m.tags.map((t) => `<a href="#/tag/${encodeURIComponent(t)}">${tag(t)}</a>`).join("")}
         </div>
@@ -468,7 +471,7 @@ function notesPanel(m) {
           hasSummary
             ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>${
                 (m.summaryVersions || []).find((v) => v.current)?.source === "gemini"
-                  ? `<p class="muted small" style="margin:8px 0 0">Written by Gemini in Google Meet, at no cost here. Use Write summary for ClearNote's own from the transcript.</p>`
+                  ? `<p class="muted small" style="margin:8px 0 0">Written by Gemini in Google Meet, at no cost here. Regenerate summary writes ClearNote's own from the transcript, using your AI credits.</p>`
                   : ""
               }`
             : s.error
