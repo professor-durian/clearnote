@@ -23,36 +23,51 @@ export const DEFAULT_RULES = [
     match: { site: "meet", host: "me", domains: [] },
     // Free by default: captions and (one click) audio. Meet's own Gemini notes
     // supply the summary; ClearNote writes one only when you ask.
-    actions: { captions: "auto", panel: "compact", audio: "click", summary: false, saveNotes: false, saveAudio: true },
+    actions: { captions: "auto", panel: "compact", audio: "click", notes: "google", summary: false, saveNotes: false, saveAudio: true },
   },
   {
     id: "others-calls",
     name: "Calls someone else hosts",
     match: { site: "calls", host: "others", domains: [] },
-    actions: { captions: "auto", panel: "compact", audio: "click", summary: true, saveNotes: true, saveAudio: true },
+    actions: { captions: "auto", panel: "compact", audio: "click", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true },
   },
   {
     id: "unknown-calls",
     name: "Calls not on my calendar",
     match: { site: "calls", host: "unknown", domains: [] },
-    actions: { captions: "auto", panel: "compact", audio: "click", summary: true, saveNotes: true, saveAudio: true },
+    actions: { captions: "auto", panel: "compact", audio: "click", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true },
   },
   {
     id: "youtube",
     name: "YouTube",
     match: { site: "youtube", host: "any", domains: [] },
-    actions: { captions: "click", panel: "hidden", audio: "off", summary: true, saveNotes: true, saveAudio: true },
+    actions: { captions: "click", panel: "hidden", audio: "off", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true },
   },
   {
     id: "anywhere",
     name: "Anywhere else",
     match: { site: "any", host: "any", domains: [] },
-    actions: { captions: "off", panel: "hidden", audio: "click", summary: true, saveNotes: true, saveAudio: true },
+    actions: { captions: "off", panel: "hidden", audio: "click", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true },
   },
 ];
 
 /** What happens when no rule matches at all (a list with no catch-all). */
-const FALLBACK = { captions: "off", panel: "hidden", audio: "click", summary: true, saveNotes: true, saveAudio: true };
+const FALLBACK = { captions: "off", panel: "hidden", audio: "click", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true };
+
+// Who writes the notes (the summary and its Google Doc):
+//   clearnote  ClearNote, after every capture
+//   google     Google Meet's own (Gemini); ClearNote only if they don't arrive
+//   none       nobody, until you ask
+export const NOTES = ["clearnote", "google", "none"];
+/** How long Google's notes get to turn up before ClearNote writes its own. */
+export const GOOGLE_NOTES_WAIT_MS = 30 * 60_000;
+
+/** A rule's notes choice. Rules from before the choice existed had two switches. */
+function notesOf(a, match) {
+  if (NOTES.includes(a.notes)) return a.notes;
+  if (a.summary === false && a.saveNotes === false) return match.site === "meet" && match.host === "me" ? "google" : "none";
+  return "clearnote";
+}
 
 const ACTION_VALUES = {
   captions: ["auto", "click", "off"],
@@ -67,6 +82,10 @@ export function normaliseRules(list) {
     const m = r.match || {};
     const a = r.actions || {};
     const pick = (k, v) => (ACTION_VALUES[k].includes(v) ? v : FALLBACK[k]);
+    const notes = notesOf(a, m);
+    // The two older switches follow the choice when it's given; a rule saved
+    // before it keeps exactly what its switches said.
+    const chosen = NOTES.includes(a.notes);
     return {
       id: String(r.id || `rule-${Date.now()}-${i}`).slice(0, 60),
       name: String(r.name || "Untitled rule").slice(0, 80),
@@ -82,8 +101,9 @@ export function normaliseRules(list) {
         captions: pick("captions", a.captions),
         panel: pick("panel", a.panel),
         audio: pick("audio", a.audio),
-        summary: a.summary !== false,
-        saveNotes: a.saveNotes !== false,
+        notes,
+        summary: chosen ? notes === "clearnote" : a.summary !== false,
+        saveNotes: chosen ? notes === "clearnote" : a.saveNotes !== false,
         saveAudio: a.saveAudio !== false,
       },
     };

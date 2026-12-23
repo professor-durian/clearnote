@@ -1580,9 +1580,30 @@ const SITE_LABELS = {
   any: "Anywhere",
 };
 const HOST_LABELS = { any: "Anyone hosts", me: "I host", others: "Someone else hosts", unknown: "Not on my calendar" };
-const CAPTION_LABELS = { auto: "Capture automatically", click: "Ticked when I open ClearNote", off: "Off (unticked)" };
-const PANEL_LABELS = { full: "Full panel", compact: "Small label", hidden: "Nothing" };
-const AUDIO_LABELS = { click: "Ticked when I open ClearNote", off: "Unticked" };
+const CAPTION_LABELS = { auto: "Capture them automatically", click: "Only when I start it from the ClearNote icon", off: "Don't capture" };
+const PANEL_LABELS = { full: "The full panel", compact: "A small label", hidden: "Nothing" };
+const AUDIO_LABELS = { click: "Ask me when the call starts", off: "Don't ask" };
+const NOTES_LABELS = {
+  clearnote: "ClearNote writes them (uses AI credits)",
+  google: "Use Google Meet's own; ClearNote only if they don't arrive",
+  none: "None, until I ask",
+};
+const KEEP_AUDIO = { drive: "in Google Drive", local: "in a folder on this computer", off: "nowhere: saving audio is switched off in Saving & names" };
+
+/** One sentence saying what a rule does, in the order things happen. */
+function ruleSentence(r, audioTo) {
+  const a = r.actions;
+  const parts = [];
+  parts.push(a.captions === "auto" ? "Captions are captured" : a.captions === "click" ? "Captions are captured when you start it" : "Captions aren't captured");
+  parts.push(a.audio === "off" ? "audio isn't offered" : `audio is recorded once you click (Chrome needs that click)${a.saveAudio && audioTo !== "off" ? ` and kept ${KEEP_AUDIO[audioTo] || ""}` : ", then dropped after it's transcribed"}`);
+  const notes =
+    a.notes === "clearnote"
+      ? "ClearNote writes a summary and a notes Doc"
+      : a.notes === "google"
+        ? "Google Meet's notes are used; if none arrive within 30 minutes, ClearNote writes its own"
+        : "no summary or notes Doc is written unless you ask";
+  return `${parts.join(", ")}. Afterwards, ${notes}.`;
+}
 const CALL_SITES = ["calls", "meet", "zoom", "teams"];
 
 let rulesDraft = null;
@@ -1597,6 +1618,8 @@ async function loadRules() {
   const box = document.getElementById("rules");
   if (!box) return;
   if (!rulesDraft) rulesDraft = (await api("/rules")).rules;
+  const [cfg, gem] = await Promise.all([api("/settings"), api("/gemini").catch(() => null)]);
+  const audioTo = cfg.values.saveAudio || "off";
   const opts = (map, val) => Object.entries(map).map(([k, l]) => `<sl-option value="${k}" ${k === val ? "selected" : ""}>${esc(l)}</sl-option>`).join("");
   box.innerHTML = `
     <div class="panel stack">
@@ -1605,6 +1628,8 @@ async function loadRules() {
         <sl-button size="small" id="rules-add"><sl-icon slot="prefix" name="plus-lg"></sl-icon>Add rule</sl-button></div>
       <p class="muted" style="margin:0">What ClearNote does in each situation. Checked from the top; the first rule that fits decides.
         Who hosts a call comes from your calendar: the event with that call's link says who organised it.</p>
+      <p class="muted" style="margin:0">Capturing captions and recording audio cost nothing. Only notes written by ClearNote use AI credits.
+        Kept audio is about 50–60 MB an hour for each of its three files.</p>
     </div>
     ${rulesDraft
       .map((r, i) => {
@@ -1624,14 +1649,26 @@ async function loadRules() {
                 ? `<sl-input size="small" label="Websites (comma-separated)" data-f="domains" value="${esc(r.match.domains.join(", "))}" placeholder="webinar.example.com, events.acme.com"></sl-input>`
                 : `<sl-select size="small" label="Host" data-f="host" value="${esc(r.match.host)}" ${isCall ? "" : "disabled"} hoist help-text="${isCall ? "" : "Only applies to calls"}">${opts(HOST_LABELS, r.match.host)}</sl-select>`
             }
-            <sl-select size="small" label="Captions" data-f="captions" value="${esc(r.actions.captions)}" hoist>${opts(CAPTION_LABELS, r.actions.captions)}</sl-select>
-            <sl-select size="small" label="On the page" data-f="panel" value="${esc(r.actions.panel)}" hoist>${opts(PANEL_LABELS, r.actions.panel)}</sl-select>
-            <sl-select size="small" label="Audio" data-f="audio" value="${esc(r.actions.audio)}" hoist>${opts(AUDIO_LABELS, r.actions.audio)}</sl-select>
           </div>
-          <div class="row" style="gap:18px">
-            <sl-switch size="small" data-f="summary" ${r.actions.summary ? "checked" : ""}>Summary</sl-switch>
-            <sl-switch size="small" data-f="saveNotes" ${r.actions.saveNotes ? "checked" : ""}>Save notes</sl-switch>
-            <sl-switch size="small" data-f="saveAudio" ${r.actions.saveAudio ? "checked" : ""}>Save audio</sl-switch>
+          <p class="muted small rulesays" style="margin:0">${esc(ruleSentence(r, audioTo))}</p>
+          <h3 class="rulehead">During the call</h3>
+          <div class="rulegrid">
+            <sl-select size="small" label="Captions" data-f="captions" value="${esc(r.actions.captions)}" hoist>${opts(CAPTION_LABELS, r.actions.captions)}</sl-select>
+            <sl-select size="small" label="Audio" data-f="audio" value="${esc(r.actions.audio)}" hoist>${opts(AUDIO_LABELS, r.actions.audio)}</sl-select>
+            <sl-select size="small" label="Shown on the page" data-f="panel" value="${esc(r.actions.panel)}" hoist>${opts(PANEL_LABELS, r.actions.panel)}</sl-select>
+          </div>
+          <h3 class="rulehead">After the call</h3>
+          <div class="rulegrid">
+            <sl-select size="small" label="Notes (summary and its Google Doc)" data-f="notes" value="${esc(r.actions.notes)}" hoist style="grid-column:span 2"
+              help-text="${
+                r.actions.notes === "google" && !(gem?.canRead && gem?.on)
+                  ? "Needs Google Meet notes (Gemini) switched on in Connections; until then ClearNote can't tell whether Google's notes arrived, so it writes none."
+                  : r.actions.notes === "google"
+                    ? "ClearNote waits 30 minutes for Google's notes before writing its own."
+                    : ""
+              }">${opts(isCall ? NOTES_LABELS : { clearnote: NOTES_LABELS.clearnote, none: NOTES_LABELS.none }, r.actions.notes)}</sl-select>
+            <div class="setting" style="align-self:end"><sl-switch size="small" data-f="saveAudio" ${r.actions.saveAudio ? "checked" : ""} ${r.actions.audio === "off" ? "disabled" : ""}>Keep the recording</sl-switch>
+              <span class="muted small">${r.actions.audio === "off" ? "Nothing is recorded." : `Kept ${KEEP_AUDIO[audioTo] || ""}.`}</span></div>
           </div>
         </div>`;
       })
@@ -1647,18 +1684,21 @@ async function loadRules() {
       r.match.site = f("site").value;
       if (f("domains")) r.match.domains = f("domains").value.split(/[,\s]+/).filter(Boolean);
       if (f("host")) r.match.host = f("host").value;
-      for (const k of ["captions", "panel", "audio"]) r.actions[k] = f(k).value;
-      for (const k of ["summary", "saveNotes", "saveAudio"]) r.actions[k] = f(k).checked;
+      for (const k of ["captions", "panel", "audio", "notes"]) r.actions[k] = f(k).value;
+      r.actions.saveAudio = f("saveAudio").checked;
+      // The two older switches follow the one choice.
+      r.actions.summary = r.actions.saveNotes = r.actions.notes === "clearnote";
     }
   };
   const dirty = () => (document.getElementById("rules-dirty").textContent = "Unsaved changes");
   box.addEventListener("sl-input", dirty);
   box.addEventListener("sl-change", (e) => {
     dirty();
-    // Changing "Where" can swap the host field for a websites field.
-    if (e.target.dataset.f === "site") {
+    // Changing "Where" can swap the host field for a websites field; the
+    // other choices change the sentence that says what the rule does.
+    if (["site", "host", "captions", "audio", "notes", "saveAudio"].includes(e.target.dataset.f)) {
       read();
-      loadRules();
+      loadRules().then(dirty);
     }
   });
   for (const b of box.querySelectorAll("[data-move]")) {
@@ -1683,7 +1723,7 @@ async function loadRules() {
       id: `rule-${Date.now()}`,
       name: "New rule",
       match: { site: "domains", host: "any", domains: [] },
-      actions: { captions: "off", panel: "hidden", audio: "click", summary: true, saveNotes: true, saveAudio: true },
+      actions: { captions: "off", panel: "hidden", audio: "click", notes: "clearnote", summary: true, saveNotes: true, saveAudio: true },
     });
     loadRules().then(dirty);
   };

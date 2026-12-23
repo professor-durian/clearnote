@@ -70,7 +70,14 @@
     /* Plain text, no colour or icon: obvious to you, unremarkable to anyone watching. */
     .quiet { all: unset; cursor: pointer; font-size: 11.5px; color: #8b98a8; text-decoration: underline; text-underline-offset: 2px; }
     .quiet:hover { color: #e6edf3; }
+    .ask { font-size: 12px; color: #e6edf3; }
+    .askbtn { all: unset; cursor: pointer; font-size: 11.5px; color: #e6edf3; border: 1px solid #5b6675; border-radius: 6px; padding: 2px 8px; }
+    .askbtn:hover { background: #2a323d; }
+    .askbtn:focus-visible, .quiet:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
   `;
+
+// How long the pill asks "Record audio?" at the start of a call.
+  const ASK_AUDIO_MS = 45000;
 
   class Sidebar {
     constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, collapsed = false, place = null }) {
@@ -105,7 +112,15 @@
     }
 
     update(patch) {
+      const offeredBefore = !!this.state.audioOffered;
       Object.assign(this.state, patch);
+      // The first time audio can be recorded on this call, ask plainly for a
+      // short while; after that it settles back to the quiet link.
+      if (!offeredBefore && this.state.audioOffered && !this.state.recordingAudio && !this._asked) {
+        this._asked = true;
+        this._askUntil = Date.now() + ASK_AUDIO_MS;
+        setTimeout(() => this.render(), ASK_AUDIO_MS + 50);
+      }
       this.render();
     }
 
@@ -117,7 +132,20 @@
         this.body.innerHTML = `<div class="collapsed"><span class="mark"></span>
           <span class="title">ClearNote</span>
           <span class="state ${s.status === "error" ? "warn" : ""}">${esc(this._short(s))}</span>
-          ${s.audioOffered && !s.recordingAudio ? `<button class="quiet" data-act="audio">record audio</button>` : ""}</div>`;
+          ${
+            s.audioOffered && !s.recordingAudio
+              ? Date.now() < (this._askUntil || 0)
+                ? `<span class="ask">Record audio?</span><button class="askbtn" data-act="audio">Record</button><button class="quiet" data-act="notnow">Not now</button>`
+                : `<button class="quiet" data-act="audio">record audio</button>`
+              : ""
+          }</div>`;
+        const notNow = this.body.querySelector('[data-act="notnow"]');
+        if (notNow)
+          notNow.onclick = (e) => {
+            e.stopPropagation();
+            this._askUntil = 0;
+            this.render();
+          };
         this.body.querySelector(".collapsed").onclick = () => {
           if (this._moved) return; // that was a drag, not a click
           this.collapsed = false;

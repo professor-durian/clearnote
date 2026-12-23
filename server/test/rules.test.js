@@ -82,3 +82,20 @@ test("a call you host that wasn't on the calendar at the start gets your host ru
   assert.equal(d.actions.summary, false);
   assert.equal(d.actions.saveNotes, false);
 });
+
+test("a rule's notes choice: one setting, with the older switches following it", () => {
+  const [g, c, n, legacyOff, legacyMixed] = rules.normaliseRules([
+    { name: "a", match: { site: "meet", host: "me" }, actions: { notes: "google", summary: true, saveNotes: true } },
+    { name: "b", match: { site: "calls", host: "others" }, actions: { notes: "clearnote", summary: false } },
+    { name: "c", match: { site: "zoom", host: "any" }, actions: { notes: "none" } },
+    { name: "d", match: { site: "meet", host: "me" }, actions: { summary: false, saveNotes: false } },
+    { name: "e", match: { site: "zoom", host: "any" }, actions: { summary: true, saveNotes: false } },
+  ]).map((r) => r.actions);
+  assert.deepEqual([g.notes, g.summary, g.saveNotes], ["google", false, false]);
+  assert.deepEqual([c.notes, c.summary, c.saveNotes], ["clearnote", true, true]);
+  assert.deepEqual([n.notes, n.summary, n.saveNotes], ["none", false, false]);
+  // Saved before the choice existed: a hosted Meet with both off meant "Google writes them".
+  assert.equal(legacyOff.notes, "google");
+  assert.deepEqual([legacyMixed.summary, legacyMixed.saveNotes], [true, false], "older switches are kept as they were");
+  assert.equal(rules.DEFAULT_RULES.find((r) => r.id === "host-meet").actions.notes, "google");
+});

@@ -645,12 +645,60 @@ async function summarize(meetingId, template) {
 // Meetings where you asked for a summary by hand, overriding a rule.
 const forceSummary = new Set();
 
+{
+  const cols = db.prepare(`PRAGMA table_info(meetings)`).all().map((c) => c.name);
+  if (!cols.includes("notes_fallback_at")) db.exec(`ALTER TABLE meetings ADD COLUMN notes_fallback_at INTEGER`);
+}
+
+/**
+ * "Use Google Meet's notes": Google usually writes them within minutes of the
+ * call. Where they haven't turned up after the wait, ClearNote writes its own
+ * summary and notes Doc, once, so a call never ends up with nothing. Only on
+ * the computer that captured the call, and only when Drive can be read (or
+ * there'd be no telling whether Google's notes exist).
+ */
+async function notesFallbackRound(now = Date.now()) {
+  if (!geminiStatus().canRead || !config.get("geminiNotes")) return [];
+  const due = db
+    .prepare(
+      `SELECT * FROM meetings
+        WHERE ended_at IS NOT NULL AND ended_at BETWEEN ? AND ? AND sync_device IS NULL
+          AND gemini_doc_id IS NULL AND notes_fallback_at IS NULL
+          AND status NOT IN ('live', 'processing') AND meeting_key NOT LIKE 'gemini-%'
+          AND COALESCE(audio_status, '') NOT IN ('recording', 'transcribing', 'waiting')`,
+    )
+    .all(now - 48 * 3600_000, now - rules.GOOGLE_NOTES_WAIT_MS)
+    .filter((m) => rules.meetingRule(m)?.actions?.notes === "google");
+  if (!due.length) return [];
+  await geminiRound().catch(() => {}); // one more look before paying for anything
+  const done = [];
+  for (const m of due) {
+    const fresh = db.prepare(`SELECT gemini_doc_id, summary_json, merged_json FROM meetings WHERE id = ?`).get(m.id);
+    if (!fresh || fresh.gemini_doc_id) continue;
+    db.prepare(`UPDATE meetings SET notes_fallback_at = ? WHERE id = ?`).run(now, m.id);
+    const has = fresh.summary_json && (JSON.parse(fresh.summary_json).tldr || JSON.parse(fresh.summary_json).headline);
+    const words = fresh.merged_json || db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(m.id);
+    if (has || !words) continue; // already summarised by hand, or nothing to summarise
+    console.log(`[clearnote] no notes from Google Meet for "${m.title}" after ${Math.round(rules.GOOGLE_NOTES_WAIT_MS / 60000)} min: writing ClearNote's own`);
+    forceSummary.add(m.id);
+    await summarize(m.id);
+    await saveMeeting(m.id, { notes: true }).catch((err) => console.warn(`[clearnote] notes not saved: ${err.message}`));
+    done.push(m.id);
+  }
+  return done;
+}
+
 async function summarizeOnly(meetingId, template) {
   const meeting = db.prepare(`SELECT * FROM meetings WHERE id = ?`).get(meetingId);
   if (!meeting) return;
   const decision = rules.meetingRule(meeting);
   if (decision && decision.actions?.summary === false && !template && !forceSummary.has(meetingId)) {
-    markUnsummarized(meetingId, `No summary: summaries are off for “${decision.rule?.name || "this kind of meeting"}” (Settings › Rules). Use Write summary to make one anyway.`);
+    markUnsummarized(
+      meetingId,
+      decision.actions.notes === "google"
+        ? `No summary yet: “${decision.rule?.name || "this rule"}” uses Google Meet's own notes. If they haven't arrived ${Math.round(rules.GOOGLE_NOTES_WAIT_MS / 60000)} minutes after the call, ClearNote writes its own. Use Write summary to make one now.`
+        : `No summary: notes are off for “${decision.rule?.name || "this kind of meeting"}” (Settings › Rules). Use Write summary to make one anyway.`,
+    );
     return;
   }
   forceSummary.delete(meetingId);
@@ -972,6 +1020,7 @@ if (!process.env.NODE_TEST_CONTEXT && !process.env.CLEARNOTE_NO_BACKGROUND) {
   if (google.connectionStatus().drive) drive.tidyFolders().catch((err) => console.warn(`[clearnote] Drive folder tidy-up failed: ${err.message}`));
   startSyncLoop(2 * 60 * 1000);
   startGemini();
+  setInterval(() => notesFallbackRound().catch((err) => console.warn(`[clearnote] notes fallback: ${err.message}`)), 5 * 60_000);
   startContacts();
   setTimeout(endAbandoned, 20_000);
   setInterval(endAbandoned, 10 * 60_000);
