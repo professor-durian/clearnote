@@ -56,6 +56,14 @@
     return null;
   }
 
+  /** Meet's single captions button, when it reports its own state. */
+  function captionToggle() {
+    for (const b of document.querySelectorAll("button[aria-pressed]")) {
+      if (/^captions( and translation)?$/i.test((b.getAttribute("aria-label") || "").trim())) return b;
+    }
+    return null;
+  }
+
   const adapter = {
     id: "google_meet",
     label: "Google Meet",
@@ -95,6 +103,10 @@
     captionState() {
       if (CN.buttonByLabel(/turn off (captions|subtitles)/i)) return "on";
       if (CN.buttonByLabel(/turn on (captions|subtitles)/i)) return "off";
+      // The newer toolbar has one "Captions and translation" button that says
+      // whether it is pressed.
+      const toggle = captionToggle();
+      if (toggle) return toggle.getAttribute("aria-pressed") === "true" ? "on" : "off";
       return CN.pick(CAPTION_ROOT) ? "on" : "unknown";
     },
 
@@ -108,6 +120,10 @@
         if (adapter.captionState() === "on") return true;
 
         let btn = CN.buttonByLabel(/turn on (captions|subtitles)/i);
+        if (!btn) {
+          const toggle = captionToggle();
+          if (toggle && toggle.getAttribute("aria-pressed") === "false") btn = toggle;
+        }
 
         if (!btn) {
           // Recent layouts tuck it under "More options", and on a narrow

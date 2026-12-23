@@ -82,7 +82,53 @@
     // the text no longer starts with exactly what was written down. Line the
     // two up word by word; if most of what was written is still there at the
     // start, keep only the words after it.
-    return startsLike(prefix, text) ? words(text).slice(words(prefix).length).join(" ") : text;
+    if (startsLike(prefix, text)) return words(text).slice(words(prefix).length).join(" ");
+    // The front of the text was trimmed, or reworded further back than the
+    // start: find where what was written down ends inside the new text, by its
+    // last few words, and keep what follows.
+    const after = afterTail(prefix, text);
+    return after === null ? text : after;
+  }
+
+  /** The part of `text` after the last few words of `written`, or null if they aren't in it. */
+  function afterTail(written, text) {
+    const ww = words(written).map(wordKey).filter(Boolean);
+    const tw = words(text);
+    const tk = tw.map(wordKey);
+    for (const n of [6, 4, 3]) {
+      if (ww.length < n) continue;
+      const tail = ww.slice(-n);
+      for (let i = tk.length - n; i >= 0; i--) {
+        let hit = true;
+        for (let j = 0; j < n; j++)
+          if (tk[i + j] !== tail[j]) {
+            hit = false;
+            break;
+          }
+        if (hit) return tw.slice(i + n).join(" ");
+      }
+    }
+    return null;
+  }
+
+  // A caption row that keeps growing (Google Meet keeps one per speaker for a
+  // whole turn) is written down as it goes: once this much is waiting, the
+  // finished sentences are saved and only the last, still-changing part waits.
+  const COMMIT_OVER = 160;
+  const KEEP_BACK = 40; // the recogniser still rewrites the last few words
+
+  /** How much of `part` is finished sentences that can be saved now (0 = nothing yet). */
+  function stableCut(part) {
+    if (part.length < COMMIT_OVER) return 0;
+    const upTo = part.slice(0, part.length - KEEP_BACK);
+    const m = upTo.match(/^[\s\S]*[.!?…]["')\]]?(?=\s)/);
+    if (m && m[0].length >= 40) return m[0].length;
+    // No sentence end in a long run: cut at a word so it doesn't wait forever.
+    if (part.length > HARD) {
+      const space = upTo.lastIndexOf(" ");
+      return space > 0 ? space : 0;
+    }
+    return 0;
   }
 
   const words = (t) => t.split(/\s+/).filter(Boolean);
@@ -237,8 +283,13 @@
         // means the utterance is over and the node has moved on.
         const merged = state.speaker === speaker ? mergeRolling(state.text, text) : null;
         if (merged !== null) {
-          state.text = merged;
-          state.updatedAt = now;
+          // Only new words count as speech: the row is re-read every second
+          // while it sits on screen, and that must not keep the line open.
+          if (merged !== state.text) {
+            state.text = merged;
+            state.updatedAt = now;
+            this.commitStable(nodeKey, state, now);
+          }
           return;
         }
         this.finalize(nodeKey);
@@ -267,6 +318,38 @@
       this.open.set(nodeKey, { speaker, text, prefix, startMs: now - this.startedAt, updatedAt: now });
     }
 
+    /** Save the finished sentences of a long, still-growing utterance; the rest stays open. */
+    commitStable(nodeKey, state, now) {
+      const part = newPart(state);
+      const lead = part.length - part.trimStart().length;
+      const cut = stableCut(part.trimStart());
+      if (!cut) return;
+      const text = CN.normalize(part.trimStart().slice(0, cut));
+      // `part` is the end of state.text, so everything before the cut is now written.
+      state.prefix = state.text.slice(0, state.text.length - part.length + lead + cut);
+      this.remember(nodeKey, state.prefix);
+      const endMs = Math.max(state.startMs, now - this.startedAt);
+      this.emit(state.speaker, text, state.startMs, endMs);
+      state.startMs = endMs;
+    }
+
+    emit(speaker, text, startMs, endMs) {
+      if (this.dropRepeats) {
+        text = CN.normalize(dropRepeats(this.recentWords, text));
+        this.recentWords.push(...splitWords(text));
+        if (this.recentWords.length > RECENT_WORDS) this.recentWords.splice(0, this.recentWords.length - RECENT_WORDS);
+      }
+      if (text.length < 2) return;
+      // Platforms occasionally re-render a whole caption block after it was
+      // already closed; drop an exact repeat from the same speaker.
+      if (this.lastFinalized && this.lastFinalized.speaker === speaker && this.lastFinalized.text === text) return;
+      for (const part of timeSlices(splitUtterance(text), startMs, endMs)) {
+        const seg = { seq: this.seq++, speaker, ...part };
+        this.lastFinalized = seg;
+        this.onSegment(seg);
+      }
+    }
+
     /** Close out any utterance that has stopped changing. */
     flushIdle() {
       const now = this.now();
@@ -292,33 +375,11 @@
 
       this.remember(nodeKey, state.text);
       // Only the growth since this node's last segment is new.
-      let text = CN.normalize(newPart(state));
-      if (this.dropRepeats) {
-        text = CN.normalize(dropRepeats(this.recentWords, text));
-        this.recentWords.push(...splitWords(text));
-        if (this.recentWords.length > RECENT_WORDS) this.recentWords.splice(0, this.recentWords.length - RECENT_WORDS);
-      }
-      if (text.length < 2) return;
-
-      // Platforms occasionally re-render a whole caption block after it was
-      // already closed; drop an exact repeat from the same speaker.
-      if (
-        this.lastFinalized &&
-        this.lastFinalized.speaker === state.speaker &&
-        this.lastFinalized.text === text
-      ) {
-        return;
-      }
-
+      const text = CN.normalize(newPart(state));
       // Never let the end precede the start; the system clock can be adjusted
       // mid-meeting, and a backwards range breaks every consumer downstream.
       const endMs = Math.max(state.startMs, state.updatedAt - this.startedAt);
-
-      for (const part of timeSlices(splitUtterance(text), state.startMs, endMs)) {
-        const seg = { seq: this.seq++, speaker: state.speaker, ...part };
-        this.lastFinalized = seg;
-        this.onSegment(seg);
-      }
+      this.emit(state.speaker, text, state.startMs, endMs);
     }
 
     // What each node has already contributed, so a row left sitting in the DOM

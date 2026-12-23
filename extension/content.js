@@ -11,21 +11,32 @@
   // which is the hardest thing to tell apart when a selector goes stale.
   const banner = "color:#4aa3df;font-weight:700";
 
-  const adapter = (CN.adapters || []).find((a) => {
-    try {
-      return a.matches();
-    } catch {
-      return false;
-    }
-  });
-  if (!adapter) {
-    console.log(
-      "%c[ClearNote]",
-      banner,
-      `loaded, but ${location.host}${location.pathname} is not a meeting page — nothing to capture here.`,
-    );
-    return;
-  }
+  const findAdapter = () =>
+    (CN.adapters || []).find((a) => {
+      try {
+        return a.matches();
+      } catch {
+        return false;
+      }
+    });
+  const found = findAdapter();
+  if (found) return run(found);
+  console.log(
+    "%c[ClearNote]",
+    banner,
+    `loaded, but ${location.host}${location.pathname} is not a meeting page yet. Watching in case it becomes one.`,
+  );
+  // A new meeting started from the site's home page (Meet's "New meeting",
+  // meet.google.com/new) changes the address without loading a new page, so
+  // this script runs once, before there is a meeting. Keep looking.
+  const again = setInterval(() => {
+    const a = findAdapter();
+    if (!a) return;
+    clearInterval(again);
+    run(a);
+  }, 1000);
+
+  function run(adapter) {
   console.log("%c[ClearNote]", banner, `${adapter.label} detected. Waiting for you to join the call.`);
 
   // The frame that shows the panel: normally the top page; on Zoom's web
@@ -476,4 +487,5 @@
     console.error("[ClearNote] boot failed", err);
     if (isTop) paint({ status: "error", statusText: "ClearNote hit an error — see the console" });
   });
+  }
 })();

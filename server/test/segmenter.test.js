@@ -404,3 +404,59 @@ test("without rolling captions, a repeated sentence is kept", () => {
   }
   assert.deepEqual(out, ["Thank you so much for joining today.", "Thank you so much, see you next week."]);
 });
+
+// ---- Google Meet: one row per speaker that grows for the whole turn ----
+
+/** Play recorded caption frames ([ms, [[rowId, speaker, text]]]) with the row re-read every second, as in a real call. */
+function replay(frames, { until, perTick } = {}) {
+  const out = [];
+  let now = 0;
+  const seg = new CN.Segmenter({ startedAt: 0, autoFlush: false, now: () => now, onSegment: (s) => out.push({ ...s, at: now }) });
+  const end = until ?? frames.at(-1)[0] + 6000;
+  let i = 0;
+  let rows = [];
+  for (now = 0; now <= end; now += 250) {
+    while (i < frames.length && frames[i][0] <= now) rows = frames[i++][1];
+    // A mutation, or the once-a-second re-read of whatever is on screen.
+    if (now % 1000 === 0 || (i && frames[i - 1][0] > now - 250)) for (const [key, speaker, text] of rows) seg.observe(key, speaker, text);
+    if (now % 1000 === 0) seg.flushIdle();
+    perTick?.(now, out);
+  }
+  return out;
+}
+const wordsIn = (t) => t.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+
+test("Meet: a row that stays on screen is still written down, within seconds, once", () => {
+  const frames = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "meet-frames.json"), "utf8"));
+  const final = frames.at(-1)[1][0][2];
+  let savedBy30s = null;
+  const out = replay(frames, { perTick: (now, o) => now === 30000 && (savedBy30s = o.length) });
+  const got = wordsIn(out.map((s) => s.text).join(" "));
+  const want = wordsIn(final);
+  assert.ok(savedBy30s > 0, "lines are saved while the speaker is still talking");
+  // Everything said is there, in order, and nothing twice.
+  assert.ok(got.length >= want.length * 0.97 && got.length <= want.length * 1.03, `saved ${got.length} words of ${want.length}`);
+  assert.equal(got.slice(-8).join(" "), want.slice(-8).join(" "));
+  assert.ok(out.every((s) => s.text.length <= 480), "long turns are broken into lines");
+  // A line is saved soon after it was said, not when the row finally leaves the screen.
+  assert.ok(out.every((s) => s.at - s.endMs <= 4000));
+});
+
+test("Meet: re-reading the same row does not keep it open, and a row whose front is trimmed is not repeated", () => {
+  const a = "We agreed the budget for next year and nobody objected to it.";
+  const b = " The website launch moves to the fifteenth of March so the case studies can be approved first.";
+  const c = " After that we will look at pricing for the smaller accounts because the margin there is thin.";
+  const frames = [
+    [0, [["r1", "Ana", a]]],
+    [9000, [["r1", "Ana", a + b]]],
+    // Meet drops the start of a long row and carries on.
+    [20000, [["r1", "Ana", (a + b).slice(30) + c]]],
+    [21000, [["r1", "Ana", (a + b).slice(30) + c], ["r2", "Ben", "Sounds good to me."]]],
+  ];
+  const out = replay(frames, { until: 30000 });
+  assert.equal(out[0].text, a);
+  assert.ok(out[0].at <= 4000, "saved after a short pause although the row is still on screen");
+  const all = out.map((s) => `${s.speaker}: ${s.text}`).join(" | ");
+  assert.equal(wordsIn(out.filter((s) => s.speaker === "Ana").map((s) => s.text).join(" ")).join(" "), wordsIn(a + b + c).join(" "), all);
+  assert.equal(out.at(-1).speaker, "Ben");
+});
