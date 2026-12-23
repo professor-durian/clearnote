@@ -494,3 +494,24 @@ test("Meet in a background tab: coarse updates, a start that scrolls away and la
   const want = wordsIn(final).length;
   assert.ok(Math.abs(wordsIn(got).length - want) <= 6, `saved ${wordsIn(got).length} words of ${want}: ${got}`);
 });
+
+test("Meet: when the end of a row is replaced by something shorter, only the new words are saved", () => {
+  const a = "We agreed last month to rewrite the services page and to add three case studies. The services page is done and live.";
+  const b = " The case studies are not finished because we are still waiting for approval from two of the clients.";
+  const c = " I would like to set a deadline of the fifteenth for those approvals";
+  const frames = [
+    [0, [["r1", "You", a]]],
+    [5000, [["r1", "You", a + b]]],
+    [9000, [["r1", "You", a + b + c]]],
+    // Silence: the line is saved without its full stop, which then arrives.
+    [14000, [["r1", "You", a + b + c + "."]]],
+    // Meet's final version of the turn drops the last sentence.
+    [16000, [["r1", "You", a + b + " Thank you."]]],
+  ];
+  const out = replay(frames).map((s) => s.text);
+  const got = wordsIn(out.join(" ")).join(" ");
+  for (const phrase of ["services page is done and live", "approval from two of the clients", "deadline of the fifteenth"])
+    assert.equal(got.split(phrase).length - 1, 1, `"${phrase}" saved once: ${out.join(" | ")}`);
+  assert.equal(out.at(-1), "Thank you.");
+  assert.ok(out.every((t) => /^[A-Za-z]/.test(t)), "no line starts with stray punctuation");
+});

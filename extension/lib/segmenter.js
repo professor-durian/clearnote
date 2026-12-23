@@ -92,27 +92,21 @@
 
   /**
    * The part of `text` that comes after what was `written`, or null when the two
-   * don't line up. The recogniser rewrites its latest sentence or two, so the
-   * very last words written may no longer be there: look for a run of words
-   * from near the end of `written`, as late as one can be found, and skip as
-   * many words after it as were written after it.
+   * share nothing. The recogniser rewrites its latest sentence or two, and can
+   * replace the end of a row with something shorter, so the last words written
+   * may no longer be there. Find the last place in `text` that repeats a run of
+   * words from the recent part of `written`: what follows it is new.
    */
   function afterTail(written, text) {
-    const ww = words(written).map(wordKey).filter(Boolean);
+    const ww = words(written).map(wordKey).filter(Boolean).slice(-80);
     const tw = words(text).filter((w) => wordKey(w));
     const tk = tw.map(wordKey);
-    for (const n of [5, 3]) {
-      for (let back = 0; back <= 40 && ww.length - n - back >= 0; back++) {
-        const from = ww.length - n - back;
-        for (let i = tk.length - n; i >= 0; i--) {
-          let hit = true;
-          for (let j = 0; j < n; j++)
-            if (tk[i + j] !== ww[from + j]) {
-              hit = false;
-              break;
-            }
-          if (hit) return tw.slice(i + n + back).join(" ");
-        }
+    for (const n of [4, 3]) {
+      if (ww.length < n) continue;
+      const seen = new Set();
+      for (let i = 0; i + n <= ww.length; i++) seen.add(ww.slice(i, i + n).join(" "));
+      for (let i = tk.length - n; i >= 0; i--) {
+        if (seen.has(tk.slice(i, i + n).join(" "))) return tw.slice(i + n).join(" ");
       }
     }
     return null;
@@ -341,6 +335,8 @@
     }
 
     emit(speaker, text, startMs, endMs) {
+      // A full stop that arrives after its sentence was saved is not a line.
+      text = text.replace(/^[\s.,;:!?…]+/, "");
       if (this.dropRepeats) {
         text = CN.normalize(dropRepeats(this.recentWords, text));
         this.recentWords.push(...splitWords(text));
