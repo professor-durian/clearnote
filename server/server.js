@@ -791,8 +791,12 @@ app.get(
       rows.map((m) => {
         const a = audioFields(m.id);
         const s = exportStatus(m.id);
+        // The list shows one line per capture: leave the transcripts, summary
+        // versions and full summaries for the capture's own page.
+        const { merged_json, summary_json, summary_versions_json, previous_summary_json, interruptions_json, ...row } = m;
         return {
-          ...m,
+          ...row,
+          summary: m.summary ? { headline: m.summary.headline, tldr: m.summary.tldr } : null,
           recordType: a.recordType,
           audioStatus: a.audioStatus,
           hasAudio: a.hasAudio,

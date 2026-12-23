@@ -208,6 +208,10 @@ let listSort = stored("cn.list.sort", { key: "when", dir: -1 }); // newest first
 // Shown to start with: what fits the page without scrolling sideways.
 let hiddenCols = new Set(stored("cn.list.hidden", ["length", "audio", "summary", "drive"]));
 let sourceFilter = "all";
+let listPage = 0; // which 50 are showing
+const PAGE_SIZE = 50;
+// A plain label for list rows: hundreds of full components made the page slow to draw.
+const pill = (text, variant = "neutral") => `<span class="pill pill-${variant}">${esc(text)}</span>`;
 
 // Where a capture came from. Calls have attendees; the rest don't.
 const SOURCES = {
@@ -304,6 +308,9 @@ async function renderList({ q, tag: tagName, person } = {}) {
       if (x !== y) return (x < y ? -1 : 1) * listSort.dir;
       return (b.started_at || 0) - (a.started_at || 0); // ties: newest first
     });
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  listPage = Math.min(listPage, pages - 1);
+  const pageRows = shown.slice(listPage * PAGE_SIZE, (listPage + 1) * PAGE_SIZE);
   const counts = (k) => all.filter((m) => (k === "calls" ? isCallCapture(m) : (SOURCES[m.platform] ? m.platform : "web") === k)).length;
   const sourcePicker = `<sl-select id="sfilter" size="small" value="${sourceFilter}" style="min-width:200px" hoist>
       <sl-option value="all">All sources (${all.length})</sl-option>
@@ -342,7 +349,7 @@ async function renderList({ q, tag: tagName, person } = {}) {
         <tbody>
           ${
             shown.length
-              ? shown
+              ? pageRows
                   .map((m) => {
                     const st = statusOf(m);
                     const title = m.title || `Untitled ${noun(m)}`;
@@ -350,7 +357,7 @@ async function renderList({ q, tag: tagName, person } = {}) {
                     const cell = {
                       title: `<td title="${esc(title)}"><a class="mtitle" href="#/m/${esc(m.id)}">${esc(title)}</a></td>`,
                       about: `<td class="muted" title="${esc(about(m))}">${about(m) ? esc(about(m)) : "—"}</td>`,
-                      source: `<td>${tag(sourceOf(m), "neutral")}</td>`,
+                      source: `<td>${pill(sourceOf(m), "neutral")}</td>`,
                       when: `<td title="${m.sync_device ? `Captured on ${esc(m.sync_device)}` : ""}">${when(m.started_at)}</td>`,
                       length: `<td class="muted">${duration(m) || "—"}</td>`,
                       people: `<td title="${esc(who.join(", "))}">${
@@ -361,22 +368,52 @@ async function renderList({ q, tag: tagName, person } = {}) {
                               (m.people.length > 3 ? ` <span class="muted">+${m.people.length - 3}</span>` : "")
                             : esc(who.slice(0, 3).join(", "))
                       }</td>`,
-                      transcript: `<td>${tag(...st.transcript)}</td>`,
-                      audio: `<td>${m.hasAudio ? tag("Recorded", "neutral") : `<span class="muted">—</span>`}</td>`,
-                      summary: `<td>${tag(...st.summary)}</td>`,
-                      drive: `<td>${m.saved?.error ? `<sl-tooltip content="${esc(m.saved.error)}">${tag(...st.drive)}</sl-tooltip>` : tag(...st.drive)}</td>`,
+                      transcript: `<td>${pill(...st.transcript)}</td>`,
+                      audio: `<td>${m.hasAudio ? pill("Recorded", "neutral") : `<span class="muted">—</span>`}</td>`,
+                      summary: `<td>${pill(...st.summary)}</td>`,
+                      drive: `<td>${m.saved?.error ? `<sl-tooltip content="${esc(m.saved.error)}">${pill(...st.drive)}</sl-tooltip>` : pill(...st.drive)}</td>`,
                     };
-                    return `<tr>${visible.map((c) => cell[c[0]]).join("")}<td class="act">${actionMenu(m)}</td></tr>`;
+                    return `<tr>${visible.map((c) => cell[c[0]]).join("")}<td class="act"><button type="button" class="dots" data-more="${esc(m.id)}" aria-label="Actions for ${esc(title)}">⋯</button></td></tr>`;
                   })
                   .join("")
               : `<tr><td colspan="${visible.length + 1}" class="muted" style="padding:24px 16px">Nothing in this view.</td></tr>`
           }
         </tbody>
       </table>
-    </div>`;
+    </div>
+    ${
+      pages > 1
+        ? `<div class="row pager">
+             <span class="muted small">${listPage * PAGE_SIZE + 1}–${Math.min(shown.length, (listPage + 1) * PAGE_SIZE)} of ${shown.length}</span>
+             <span class="spacer"></span>
+             <sl-button size="small" data-page="${listPage - 1}" ${listPage === 0 ? "disabled" : ""}>Previous</sl-button>
+             <span class="muted small">Page ${listPage + 1} of ${pages}</span>
+             <sl-button size="small" data-page="${listPage + 1}" ${listPage >= pages - 1 ? "disabled" : ""}>Next</sl-button>
+           </div>`
+        : ""
+    }`;
 
+  for (const b of view.querySelectorAll("[data-page]"))
+    b.addEventListener("click", () => {
+      listPage = Number(b.dataset.page);
+      route();
+      window.scrollTo({ top: 0 });
+    });
+  // A row's menu is only built when its ⋯ is clicked.
+  for (const b of view.querySelectorAll("[data-more]"))
+    b.addEventListener("click", async () => {
+      const m = all.find((x) => x.id === b.dataset.more);
+      const holder = b.parentElement;
+      holder.innerHTML = actionMenu(m);
+      const dd = holder.querySelector("sl-dropdown");
+      dd.addEventListener("sl-select", (e) => runAction(e.detail.item.value, m));
+      await customElements.whenDefined("sl-dropdown");
+      await dd.updateComplete;
+      dd.show();
+    });
   document.getElementById("filter").addEventListener("sl-change", (e) => {
     listFilter = e.target.value;
+    listPage = 0;
     route();
   });
   // Columns: tick the ones to show. The menu stays open; the table is
@@ -396,14 +433,15 @@ async function renderList({ q, tag: tagName, person } = {}) {
       // First click: A to Z for text, newest or longest first for the rest.
       listSort = listSort.key === key ? { key, dir: -listSort.dir } : { key, dir: ["when", "length", "audio"].includes(key) ? -1 : 1 };
       localStorage.setItem("cn.list.sort", JSON.stringify(listSort));
+      listPage = 0;
       route();
     }),
   );
   document.getElementById("sfilter").addEventListener("sl-change", (e) => {
     sourceFilter = e.target.value;
+    listPage = 0;
     route();
   });
-  wireMenus((id) => all.find((m) => m.id === id));
   wirePeopleFilter();
   if (all.some((m) => m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus))) refreshSoon();
 }
