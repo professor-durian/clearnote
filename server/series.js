@@ -2,6 +2,7 @@
 // grouped so their history reads as one thing. A capture belongs to at most
 // one meeting. Grouping is automatic, by the calendar's repeating series or by
 // title, and yours to correct: rename, merge two, move a capture in or out.
+import { randomUUID } from "node:crypto";
 import { db, CALL_PLATFORMS } from "./db.js";
 import "./gemini.js"; // imported past calls are captures too
 
@@ -18,8 +19,17 @@ CREATE TABLE IF NOT EXISTS series_keys (
   series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE
 );
 `);
+db.exec(`CREATE TABLE IF NOT EXISTS series_merged (from_uid TEXT PRIMARY KEY, into_uid TEXT NOT NULL)`);
+{
+  // What lets two computers agree which meeting is which: ids are local, uids travel.
+  const sc = db.prepare(`PRAGMA table_info(series)`).all().map((c) => c.name);
+  if (!sc.includes("uid")) db.exec(`ALTER TABLE series ADD COLUMN uid TEXT`);
+  if (!sc.includes("name_at")) db.exec(`ALTER TABLE series ADD COLUMN name_at INTEGER NOT NULL DEFAULT 0`);
+  for (const r of db.prepare(`SELECT id FROM series WHERE uid IS NULL`).all()) db.prepare(`UPDATE series SET uid = ? WHERE id = ?`).run(randomUUID(), r.id);
+}
 {
   const cols = db.prepare(`PRAGMA table_info(meetings)`).all().map((c) => c.name);
+  if (!cols.includes("series_at")) db.exec(`ALTER TABLE meetings ADD COLUMN series_at INTEGER`); // when you placed it by hand
   if (!cols.includes("series_id")) db.exec(`ALTER TABLE meetings ADD COLUMN series_id INTEGER`);
   // 1 = you placed (or removed) this capture by hand; grouping leaves it alone.
   if (!cols.includes("series_manual")) db.exec(`ALTER TABLE meetings ADD COLUMN series_manual INTEGER NOT NULL DEFAULT 0`);
@@ -60,7 +70,7 @@ export const groupRound = db.transaction(() => {
     let sid = (ck && keyOf.get(ck)?.series_id) || (tk !== "title:" && keyOf.get(tk)?.series_id) || null;
     // A new meeting once a title has happened twice, or the calendar says it repeats.
     if (!sid && tk !== "title:" && (byTitle.get(tk) >= 2 || ck)) {
-      sid = db.prepare(`INSERT INTO series (name, created_at) VALUES (?, ?)`).run(r.title.trim(), Date.now()).lastInsertRowid;
+      sid = db.prepare(`INSERT INTO series (name, created_at, uid) VALUES (?, ?, ?)`).run(r.title.trim(), Date.now(), randomUUID()).lastInsertRowid;
     }
     if (!sid) continue;
     if (tk !== "title:") addKey.run(tk, sid);
@@ -155,7 +165,7 @@ export function listSeries() {
 export function renameSeries(id, name) {
   const n = String(name || "").trim();
   if (!n) throw new Error("A meeting needs a name.");
-  db.prepare(`UPDATE series SET name = ? WHERE id = ?`).run(n, id);
+  db.prepare(`UPDATE series SET name = ?, name_at = ? WHERE id = ?`).run(n, Date.now(), id);
   // Captures titled with the new name land here too, unless that name is another meeting's.
   db.prepare(`INSERT OR IGNORE INTO series_keys (key, series_id) VALUES (?, ?)`).run(titleKey(n), id);
 }
@@ -164,6 +174,9 @@ export function renameSeries(id, name) {
 export const mergeSeries = db.transaction((fromId, intoId) => {
   if (Number(fromId) === Number(intoId)) throw new Error("Pick a different meeting to merge into.");
   if (!db.prepare(`SELECT 1 FROM series WHERE id = ?`).get(intoId)) throw new Error("That meeting no longer exists.");
+  const uid = (id) => db.prepare(`SELECT uid FROM series WHERE id = ?`).get(id)?.uid;
+  // Remembered, so your other computers fold the same two together.
+  if (uid(fromId) && uid(intoId)) db.prepare(`INSERT OR REPLACE INTO series_merged (from_uid, into_uid) VALUES (?, ?)`).run(uid(fromId), uid(intoId));
   db.prepare(`UPDATE meetings SET series_id = ? WHERE series_id = ?`).run(intoId, fromId);
   db.prepare(`UPDATE series_keys SET series_id = ? WHERE series_id = ?`).run(intoId, fromId);
   db.prepare(`DELETE FROM series WHERE id = ?`).run(fromId);
@@ -172,14 +185,14 @@ export const mergeSeries = db.transaction((fromId, intoId) => {
 /** Move one capture into a meeting, or out of every meeting (null). It stays where you put it. */
 export function placeCapture(meetingId, seriesId) {
   if (seriesId != null && !db.prepare(`SELECT 1 FROM series WHERE id = ?`).get(seriesId)) throw new Error("That meeting no longer exists.");
-  db.prepare(`UPDATE meetings SET series_id = ?, series_manual = 1 WHERE id = ?`).run(seriesId ?? null, meetingId);
+  db.prepare(`UPDATE meetings SET series_id = ?, series_manual = 1, series_at = ? WHERE id = ?`).run(seriesId ?? null, Date.now(), meetingId);
 }
 
 /** A new meeting from one capture, for a call that hasn't repeated yet. */
 export function createSeriesFrom(meetingId) {
   const m = db.prepare(`SELECT title FROM meetings WHERE id = ?`).get(meetingId);
   if (!m) throw new Error("No such capture.");
-  const id = db.prepare(`INSERT INTO series (name, created_at) VALUES (?, ?)`).run(m.title.trim() || "Meeting", Date.now()).lastInsertRowid;
+  const id = db.prepare(`INSERT INTO series (name, created_at, uid) VALUES (?, ?, ?)`).run(m.title.trim() || "Meeting", Date.now(), randomUUID()).lastInsertRowid;
   db.prepare(`INSERT OR IGNORE INTO series_keys (key, series_id) VALUES (?, ?)`).run(titleKey(m.title), id);
   placeCapture(meetingId, id);
   return id;
@@ -258,3 +271,105 @@ export function seriesContext(id, question, { maxExcerpts = 60 } = {}) {
 }
 
 const STOP = new Set("what when where which about there their they them this that with from have were would could should does did last time meeting meetings discussed discuss talk talked said someone anyone think".split(" "));
+
+// ------------------------------------------------------------------ shared between computers
+
+/** This computer's meetings, in the form that travels: uids, not local ids. */
+export function seriesShared() {
+  const list = db.prepare(`SELECT id, uid, name, name_at, created_at FROM series`).all().map((r) => ({
+    uid: r.uid,
+    name: r.name,
+    nameAt: r.name_at,
+    createdAt: r.created_at,
+    keys: db.prepare(`SELECT key FROM series_keys WHERE series_id = ? ORDER BY key`).all(r.id).map((k) => k.key),
+  }));
+  const merged = Object.fromEntries(db.prepare(`SELECT from_uid, into_uid FROM series_merged`).all().map((r) => [r.from_uid, r.into_uid]));
+  const placed = {};
+  for (const r of db
+    .prepare(`SELECT m.id, m.series_at, s.uid FROM meetings m LEFT JOIN series s ON s.id = m.series_id WHERE m.series_manual = 1`)
+    .all())
+    placed[r.id] = { uid: r.uid || null, at: r.series_at || 0 };
+  return { list, merged, placed };
+}
+
+const follow = (merged, uid) => {
+  for (let i = 0; i < 20 && merged[uid]; i++) uid = merged[uid];
+  return uid;
+};
+
+/**
+ * Combine two computers' meetings. Each keeps what it has; a name goes to
+ * whichever was renamed last; two meetings that claim the same title or
+ * calendar series become one (the older one stays).
+ */
+export function mergeShared(a, b) {
+  const merged = { ...(a?.merged || {}), ...(b?.merged || {}) };
+  const byUid = new Map();
+  for (const s of [...(a?.list || []), ...(b?.list || [])]) {
+    const uid = follow(merged, s.uid);
+    const cur = byUid.get(uid);
+    if (!cur) byUid.set(uid, { uid, name: s.name, nameAt: s.nameAt || 0, createdAt: s.createdAt || 0, keys: [...(s.keys || [])] });
+    else {
+      if ((s.nameAt || 0) > cur.nameAt) Object.assign(cur, { name: s.name, nameAt: s.nameAt });
+      cur.createdAt = Math.min(cur.createdAt || Infinity, s.createdAt || Infinity) || 0;
+      cur.keys = [...new Set([...cur.keys, ...(s.keys || [])])];
+    }
+  }
+  // One key, one meeting: the older meeting keeps it and takes the other in.
+  let again = true;
+  while (again) {
+    again = false;
+    const owner = new Map();
+    for (const s of [...byUid.values()].sort((x, y) => x.createdAt - y.createdAt || (x.uid < y.uid ? -1 : 1))) {
+      for (const k of s.keys) {
+        const o = owner.get(k);
+        if (!o) owner.set(k, s);
+        else if (o !== s) {
+          merged[s.uid] = o.uid;
+          if (s.nameAt > o.nameAt) Object.assign(o, { name: s.name, nameAt: s.nameAt });
+          o.keys = [...new Set([...o.keys, ...s.keys])];
+          byUid.delete(s.uid);
+          again = true;
+          break;
+        }
+      }
+      if (again) break;
+    }
+  }
+  const placed = { ...(a?.placed || {}) };
+  for (const [id, p] of Object.entries(b?.placed || {})) if (!placed[id] || (p.at || 0) > (placed[id].at || 0)) placed[id] = p;
+  for (const p of Object.values(placed)) if (p.uid) p.uid = follow(merged, p.uid);
+  const list = [...byUid.values()].map((s) => ({ ...s, keys: s.keys.sort() })).sort((x, y) => (x.uid < y.uid ? -1 : 1));
+  return { list, merged, placed };
+}
+
+/** Make this computer's meetings match the combined set. */
+export const applyShared = db.transaction((shared) => {
+  const idOf = (uid) => db.prepare(`SELECT id FROM series WHERE uid = ?`).get(uid)?.id;
+  for (const [from, to] of Object.entries(shared.merged || {})) {
+    const into = follow(shared.merged, to);
+    const f = idOf(from);
+    if (!f) continue;
+    const t = idOf(into);
+    if (t) {
+      db.prepare(`UPDATE meetings SET series_id = ? WHERE series_id = ?`).run(t, f);
+      db.prepare(`UPDATE series_keys SET series_id = ? WHERE series_id = ?`).run(t, f);
+      db.prepare(`DELETE FROM series WHERE id = ?`).run(f);
+    } else db.prepare(`UPDATE series SET uid = ? WHERE id = ?`).run(into, f);
+    db.prepare(`INSERT OR REPLACE INTO series_merged (from_uid, into_uid) VALUES (?, ?)`).run(from, into);
+  }
+  for (const s of shared.list || []) {
+    let id = idOf(s.uid);
+    if (!id) id = db.prepare(`INSERT INTO series (name, created_at, uid, name_at) VALUES (?, ?, ?, ?)`).run(s.name, s.createdAt || Date.now(), s.uid, s.nameAt || 0).lastInsertRowid;
+    else db.prepare(`UPDATE series SET name = ?, name_at = ?, created_at = MIN(created_at, ?) WHERE id = ?`).run(s.name, s.nameAt || 0, s.createdAt || Date.now(), id);
+    for (const k of s.keys || []) db.prepare(`INSERT INTO series_keys (key, series_id) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET series_id = excluded.series_id`).run(k, id);
+  }
+  for (const [meetingId, p] of Object.entries(shared.placed || {})) {
+    const m = db.prepare(`SELECT series_at FROM meetings WHERE id = ?`).get(meetingId);
+    if (!m || (m.series_at || 0) >= (p.at || 0)) continue;
+    const sid = p.uid ? idOf(p.uid) : null;
+    if (p.uid && !sid) continue;
+    db.prepare(`UPDATE meetings SET series_id = ?, series_manual = 1, series_at = ? WHERE id = ?`).run(sid ?? null, p.at, meetingId);
+  }
+  groupRound();
+});

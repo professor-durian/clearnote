@@ -1269,7 +1269,7 @@ function showSync(st) {
   last.textContent = st.error
     ? st.error
     : st.lastAt
-      ? `Last synced ${when(st.lastAt)}: ${st.sent} sent, ${st.received} received${st.removed ? `, ${st.removed} removed` : ""}.`
+      ? `Last synced ${when(st.lastAt)}: ${st.sent} sent, ${st.received} received${st.removed ? `, ${st.removed} removed` : ""}.${st.settingsAt ? ` Settings from ${st.settingsFrom || "another computer"} applied ${when(st.settingsAt)}.` : ""}`
       : st.enabled
         ? "Not synced yet."
         : "Needs Google connected with Drive.";
@@ -1667,10 +1667,14 @@ async function renderSettings(tabName = "general") {
           </div>
           <div class="panel stack">
             <div class="row"><h2 style="margin:0">Your other computers</h2><span id="syncstate"></span></div>
-            <p class="muted" style="margin:0">Captures from any of your computers show up on all of them. Each one shares what it captured
-              (transcript, summary, next steps, people; not audio) through a "ClearNote sync" folder in your Google Drive. Install ClearNote on the other
+            <p class="muted" style="margin:0">Captures from any of your computers show up on all of them, and so do your settings. Each computer shares
+              through the Sync folder inside your ClearNote folder in Google Drive. Install ClearNote on the other
               computer, paste the same Google client ID and secret, and connect the same Google account.</p>
-            ${sw("syncDrive", "Share captures with my other computers")}
+            <ul class="muted small" style="margin:0;padding-left:18px">
+              <li><b>Shared:</b> captures (transcript, summary, next steps, people, which transcript is in use), your settings and rules, and how calls are grouped into Meetings. When the same setting is changed on two computers, the later change wins.</li>
+              <li><b>Kept on each computer:</b> AI keys and the Google client secret, the connection that sends captures to another app, this computer's name, folders on its disk, and transcribing audio on this Mac. Audio files stay where they were saved.</li>
+            </ul>
+            ${sw("syncDrive", "Share captures and settings with my other computers")}
             ${input("deviceName", "This computer's name", syncDevice || "", "Shown on captures made here when you look at them on another computer.")}
             <div class="row"><sl-button id="syncnow"><sl-icon slot="prefix" name="arrow-repeat"></sl-icon>Sync now</sl-button><span id="synclast" class="muted small"></span></div>
           </div>

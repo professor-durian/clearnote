@@ -14,7 +14,7 @@ import path from "node:path";
 
 const FILE = process.env.CLEARNOTE_SETTINGS || path.join(os.homedir(), ".clearnote", "settings.json");
 
-/** key -> { env, secret, default } */
+/** key -> { env, secret, default, local }. `local` settings belong to one computer and are never shared. */
 export const FIELDS = {
   // capture (read by the extension)
   displayName: { default: "" },
@@ -26,24 +26,24 @@ export const FIELDS = {
   recordMic: { default: true },
   panelMode: { default: "compact" },
   // Send finished captures to another app (a web address that accepts JSON)
-  webhookUrl: { default: "" },
+  webhookUrl: { local: true, default: "" },
   webhookSecret: { secret: true, default: "" },
-  webhookSince: { default: 0 }, // captures finished before this aren't sent unless asked
-  webhookKinds: { default: "call" }, // which captures go: any of call, youtube, web
+  webhookSince: { local: true, default: 0 }, // captures finished before this aren't sent unless asked
+  webhookKinds: { local: true, default: "call" }, // which captures go: any of call, youtube, web
   // Also send captures recorded on your other computers (they arrive through
   // sync). Only matters once an address is set; a computer with this off sends
   // only its own recordings, so two connected computers never both send one.
-  webhookSendOthers: { default: true },
+  webhookSendOthers: { local: true, default: true },
   googleContacts: { default: true }, // tidy People from Google Contacts, once reading them is allowed
   geminiNotes: { default: true }, // link Google Meet's own notes (Gemini) to captures, once Drive reading is allowed
   geminiImport: { default: false }, // make a capture from each Gemini Doc that has none (past calls)
-  syncDrive: { default: true }, // share finished meetings with your other computers through Google Drive
-  deviceName: { default: "" }, // shown on meetings recorded here, on your other computers
-  deviceId: { default: "" },
-  syncFolderId: { default: "" },
-  enhanceTranscripts: { default: "off" }, // "off" | "local": transcribe recorded audio on this Mac to improve caption transcripts
+  syncDrive: { local: true, default: true }, // share finished meetings with your other computers through Google Drive
+  deviceName: { local: true, default: "" }, // shown on meetings recorded here, on your other computers
+  deviceId: { local: true, default: "" },
+  syncFolderId: { local: true, default: "" },
+  enhanceTranscripts: { local: true, default: "off" }, // "off" | "local": transcribe recorded audio on this Mac to improve caption transcripts
   oneClickRecord: { default: false }, // start the ticked choices as soon as the popup opens // in-call panel: "full" | "compact" | "hidden"
-  debug: { default: false },
+  debug: { local: true, default: false },
   // AI
   aiPrimary: { default: "anthropic" }, // "anthropic" | "openrouter"
   aiBackup: { default: true }, // try the other provider if the primary fails
@@ -54,11 +54,11 @@ export const FIELDS = {
   // Saving to Google Drive / this computer
   saveNotes: { default: false }, // a Google Doc per meeting
   notesFolderName: { default: "ClearNote" }, // the one ClearNote folder in Drive; notes at its top
-  notesFolderId: { default: "" }, // set by ClearNote when it creates the folder
+  notesFolderId: { local: true, default: "" }, // set by ClearNote when it creates the folder
   saveAudio: { default: "drive" }, // "off" | "drive" | "local": Drive lets your other computers use it
   audioFolderName: { default: "Audio" }, // subfolder of the ClearNote folder
-  audioFolderId: { default: "" },
-  audioLocalPath: { default: "" },
+  audioFolderId: { local: true, default: "" },
+  audioLocalPath: { local: true, default: "" },
   // Name templates. Tags: {title} {date} {time} {year} {month} {day} {platform} {people} {part}
   notesDocName: { default: "{title} – {date} {time} – Notes by ClearNote" },
   audioFileName: { default: "{title} – {date} {time} – {part}" },
@@ -75,9 +75,14 @@ export const FIELDS = {
   // Google Calendar: which calendars to read, as a JSON list of calendar IDs
   calendarIds: { default: '["primary"]' },
   // Google Calendar
-  googleClientId: { env: "GOOGLE_CLIENT_ID", default: "" },
+  googleClientId: { local: true, env: "GOOGLE_CLIENT_ID", default: "" },
   googleClientSecret: { env: "GOOGLE_CLIENT_SECRET", secret: true, default: "" },
 };
+
+/** Settings that follow you to your other computers: everything except secrets and what belongs to one machine. */
+export const SHARED_KEYS = Object.keys(FIELDS).filter((k) => !FIELDS[k].secret && !FIELDS[k].local);
+/** Set by the environment on this computer: shown, but not this file's to change. */
+export const envLocked = (key) => !!(FIELDS[key]?.env && process.env[FIELDS[key].env]);
 
 export const EXTENSION_FIELDS = ["displayName", "autoCapture", "hideCaptions", "recordMic", "debug", "panelMode", "oneClickRecord"];
 
@@ -114,8 +119,9 @@ function coerce(key, value) {
  * Apply a partial update. For secrets, an empty string clears the value and
  * an absent key leaves it unchanged.
  */
-export function update(patch = {}) {
-  const next = { ...load() };
+export function update(patch = {}, { from = "here" } = {}) {
+  const prev = load();
+  const next = { ...prev };
   for (const [key, value] of Object.entries(patch)) {
     if (!FIELDS[key]) continue;
     next[key] = coerce(key, value);
@@ -129,7 +135,12 @@ export function update(patch = {}) {
   renameSync(tmp, FILE);
   chmodSync(FILE, 0o600);
   cache = next;
-  for (const fn of listeners) fn(Object.keys(patch));
+  // Listeners hear only what actually changed: saving a whole page of
+  // settings must not count as changing every one of them.
+  // (Compared as the values in effect: a default that was never written down is not a change.)
+  const eff = (o, k) => String(o[k] === undefined || o[k] === "" ? FIELDS[k].default : o[k]);
+  const changed = Object.keys(patch).filter((k) => FIELDS[k] && eff(next, k) !== eff(prev, k));
+  if (changed.length) for (const fn of listeners) fn(changed, from);
 }
 
 const listeners = [];

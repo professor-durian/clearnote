@@ -14,6 +14,7 @@ import { db } from "./db.js";
 import * as config from "./config.js";
 import { connectionStatus } from "./google.js";
 import { DRIVE, UPLOAD, call, subFolder } from "./drive.js";
+import { localShared, mergeDocs, applyDoc, kvGet, kvSet } from "./shared.js";
 
 const FORMAT = 1;
 // Child tables copied with a meeting. Their own row ids are local, so dropped.
@@ -24,7 +25,12 @@ const CHILDREN = {
   tags: "tag",
   participants: "name",
 };
-const LOCAL_COLS = new Set(["sync_hash", "sync_at", "sync_device", "sync_file_id", "sync_remote_hash"]);
+const LOCAL_COLS = new Set([
+  "sync_hash", "sync_at", "sync_device", "sync_file_id", "sync_remote_hash",
+  // Which meeting a capture belongs to is a local id; it travels in the shared file instead.
+  "series_id", "series_manual", "series_at",
+  "notes_fallback_at",
+]);
 
 const cols = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 for (const [c, def] of [
@@ -41,7 +47,7 @@ for (const [c, def] of [
   if (!cols("meetings").includes(c)) db.exec(`ALTER TABLE meetings ADD COLUMN ${c} ${def}`);
 }
 
-const state = { running: false, lastAt: null, error: null, sent: 0, received: 0, removed: 0 };
+const state = { running: false, lastAt: null, error: null, sent: 0, received: 0, removed: 0, settingsAt: null, settingsFrom: null };
 export const syncState = () => ({ ...state, enabled: syncEnabled(), device: deviceName() });
 
 export function deviceName() {
@@ -217,7 +223,8 @@ export async function syncNow() {
     const myName = deviceName();
     const folderId = await findFolder();
     const remote = await listRemote(folderId);
-    const byMeeting = new Map(remote.map((f) => [f.appProperties?.meeting || f.name.replace(/\.json$/, ""), f]));
+    const sharedFile = remote.find((f) => f.appProperties?.kind === "shared" || f.name === SHARED_NAME) || null;
+    const byMeeting = new Map(remote.filter((f) => f !== sharedFile).map((f) => [f.appProperties?.meeting || f.name.replace(/\.json$/, ""), f]));
 
     // Pull
     for (const [id, f] of byMeeting) {
@@ -266,6 +273,7 @@ export async function syncNow() {
       sent++;
       console.log(`[clearnote] sync: sent ${r.id}`);
     }
+    await syncShared({ folderId, file: sharedFile, me, myName });
     Object.assign(state, { lastAt: Date.now(), error: null, sent, received, removed });
   } catch (err) {
     state.error = String(err.message || err).slice(0, 300);
@@ -274,6 +282,48 @@ export async function syncNow() {
     state.running = false;
   }
   return syncState();
+}
+
+// ------------------------------------------------------------------ settings, rules and meeting groups
+
+const SHARED_NAME = "_settings.json";
+
+/**
+ * Settings, rules and meeting groups, as one file beside the captures. Read it
+ * when it changed, combine it with this computer's side (the later change to
+ * each setting wins), apply the result here and write it back if it differs.
+ */
+async function syncShared({ folderId, file, me, myName }) {
+  const rev = file?.appProperties?.rev || "";
+  const before = localShared();
+  // Nothing new in Drive and nothing changed here since the last look.
+  if (file && rev === kvGet("shared_rev") && hashOf(before) === kvGet("shared_local")) return;
+  const remote = file ? await readRemote(file.id) : null;
+  const theirs = remote?.format === FORMAT ? remote : null;
+  // Settings the shared file doesn't have yet count as changed now, so they
+  // get shared; ones it has are taken from it unless changed here since.
+  const seed = Object.keys(before.settings).filter((k) => !theirs?.settings?.[k]);
+  const merged = mergeDocs(localShared({ seed }), theirs);
+  const changedHere = applyDoc(merged);
+  const hash = hashOf(merged);
+  let newRev = rev;
+  if (!theirs || hash !== hashOf({ settings: theirs.settings, series: theirs.series })) {
+    newRev = hash;
+    await writeRemote({
+      fileId: file?.id,
+      folderId,
+      name: SHARED_NAME,
+      body: { format: FORMAT, device: myName, at: Date.now(), ...merged },
+      props: { kind: "shared", rev: newRev, by: me, device: myName.slice(0, 60) },
+    });
+    console.log("[clearnote] sync: sent settings and meeting groups");
+  }
+  if (changedHere.length) {
+    Object.assign(state, { settingsAt: Date.now(), settingsFrom: theirs?.device || null });
+    console.log(`[clearnote] sync: settings changed on ${theirs?.device || "another computer"} applied here (${changedHere.join(", ")})`);
+  }
+  kvSet("shared_rev", newRev);
+  kvSet("shared_local", hashOf(localShared()));
 }
 
 let onRemoved = () => {};
