@@ -15,7 +15,9 @@
 
   const STYLE = `
     :host { all: initial; --cn-mark: ${MARK};
-      position: fixed; bottom: 80px; right: 20px; z-index: 2147483647;
+      /* Bottom left on every site: out of the way of the call's own notices
+         (top right) and its chat and people panels (right). */
+      position: fixed; bottom: 76px; left: 16px; z-index: 2147483647;
       width: 320px;
       /* The box around the panel can be taller than what's drawn (after a
          drag it is pinned top and bottom). Only the visible parts take
@@ -64,9 +66,13 @@
     .btn.rec { border-color: #f0734a; color: #f0734a; }
     .note { padding: 9px 12px; font-size: 11.5px; line-height: 1.5; color: #e6c88a;
       background: rgba(240,180,41,.09); border-top: 1px solid #202834; }
-    .collapsed { padding: 8px 10px; display: flex; align-items: center; gap: 8px;
-      background: #11161d; border: 1px solid #2a3340; border-radius: 999px; cursor: pointer; }
-    .collapsed .title { font-size: 12px; }
+    .collapsed { padding: 4px 9px; display: inline-flex; align-items: center; gap: 6px;
+      background: #11161d; border: 1px solid #2a3340; border-radius: 999px; cursor: pointer;
+      /* Faint until you point at it, or until it needs you: a question or a problem. */
+      opacity: .4; transition: opacity .15s; }
+    .collapsed:hover, .collapsed:focus-within, .collapsed:has(.ask), .collapsed:has(.warn) { opacity: 1; }
+    .collapsed .title, .collapsed .state { font-size: 11px; }
+    .collapsed .mark { width: 14px; height: 14px; }
     /* Plain text, no colour or icon: obvious to you, unremarkable to anyone watching. */
     .quiet { all: unset; cursor: pointer; font-size: 11.5px; color: #8b98a8; text-decoration: underline; text-underline-offset: 2px; }
     .quiet:hover { color: #e6edf3; }
