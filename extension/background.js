@@ -229,10 +229,20 @@ const handlers = {
 
   async startSession(payload, sender) {
     // Created synchronously so the content script gets a real id to stream to.
+    // One tab, one call, one capture: a second frame of the same call page
+    // (Teams and Zoom run the meeting inside a frame) joins the capture the
+    // first frame started, whatever key it worked out for itself.
+    const tabId = sender.tab?.id;
+    if (tabId != null) {
+      const { [SESSIONS_KEY]: open = {} } = await chrome.storage.session.get(SESSIONS_KEY);
+      const cur = open[tabId];
+      if (cur && !cur.audioOnly && cur.platform === payload.platform && cur.frameId !== sender.frameId && Date.now() - cur.startedAt < 12 * 3600e3)
+        return { sessionId: cur.sessionId, existing: true };
+    }
     try {
       const { id, existing } = await api("/api/sessions", payload);
       if (existing) return { sessionId: id, existing: true };
-      await rememberTabSession(sender.tab?.id, { sessionId: id, startedAt: payload.startedAt });
+      await rememberTabSession(sender.tab?.id, { sessionId: id, startedAt: payload.startedAt, platform: payload.platform, frameId: sender.frameId });
       await badge();
       return { sessionId: id };
     } catch (err) {

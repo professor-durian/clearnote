@@ -137,6 +137,43 @@
     return text ? { speaker: "", text } : null;
   }
 
+  let fallbackId = null; // made once per page when the address names no meeting
+
+  /** The meeting a Teams address points at, or null. */
+  function idFromUrl(href) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    const thread = (t) => decodeURIComponent(t).match(/19:meeting_[^/@?&]+(?:@thread\.v2)?/)?.[0] || null;
+    const direct =
+      url.searchParams.get("meetingId") ||
+      // Thread IDs in the path: 19:meeting_xxx@thread.v2
+      url.pathname.match(/19[:%][^/]+/)?.[0] ||
+      // Hash-based meeting ID (new Teams)
+      url.hash.match(/meetingId=([^&]+)/)?.[1] ||
+      // Context param (scheduled meeting join links)
+      url.searchParams.get("ctx") ||
+      // Short links: teams.microsoft.com/meet/<number>
+      url.pathname.match(/\/meet\/(\d{6,})/)?.[1];
+    if (direct) return direct;
+    // The light (guest) join page carries the real meeting link, base64, in `coords`.
+    const coords = url.searchParams.get("coords");
+    if (coords) {
+      try {
+        const inner = JSON.parse(atob(coords.replace(/-/g, "+").replace(/_/g, "/"))).meetingUrl || "";
+        const found = thread(inner) || inner.match(/\/meet\/(\d{6,})/)?.[1];
+        if (found) return found;
+      } catch {
+        /* not the shape expected */
+      }
+      return `coords:${coords.slice(0, 80)}`;
+    }
+    return null;
+  }
+
   const adapter = {
     id: "teams",
     label: "Microsoft Teams",
@@ -309,17 +346,18 @@
     meetingKey() {
       // Re-read URL at call time — Teams is a SPA, so the URL at script
       // load may be the calendar page, not the meeting.
-      const url = new URL(location.href);
-      const id =
-        url.searchParams.get("meetingId") ||
-        // Thread IDs in the path: 19:meeting_xxx@thread.v2
-        url.pathname.match(/19[:%][^/]+/)?.[0] ||
-        // Hash-based meeting ID (new Teams)
-        url.hash.match(/meetingId=([^&]+)/)?.[1] ||
-        // Context param (scheduled meeting join links)
-        url.searchParams.get("ctx") ||
-        // If nothing specific, use a combo of path + title for uniqueness
-        `${url.pathname}:${Date.now()}`;
+      // The same call must give the same key every time it is asked, in the
+      // page and in any frame inside it: a key that changes splits one call
+      // into two captures.
+      let id = idFromUrl(location.href);
+      if (!id) {
+        try {
+          id = idFromUrl(window.top.location.href);
+        } catch {
+          /* a frame from another site can't read the page's address */
+        }
+      }
+      if (!id) id = fallbackId ||= `${new URL(location.href).pathname}:${Date.now()}`;
       return `teams:${id}`;
     },
   };
