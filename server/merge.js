@@ -44,6 +44,19 @@ export function tokens(text) {
  * whisper.cpp leaves no gap between words, so a quick change of speaker often
  * shows only as a full stop or question mark.
  */
+/**
+ * The transcriber skips silences, and gives the last word before one an end
+ * time at the far side of it ("I'm" lasting ten minutes). Left alone, a remark
+ * made after the silence is glued onto the one before it. No spoken word
+ * lasts that long: cap each at a generous length for its letters.
+ */
+export function capWords(words) {
+  return (words || []).map((w) => {
+    const max = 600 + 120 * String(w.text || "").trim().length;
+    return w.endMs - w.startMs > max ? { ...w, endMs: w.startMs + max } : w;
+  });
+}
+
 export function phrases(words, gapMs = PHRASE_GAP_MS) {
   const out = [];
   let cur = null;

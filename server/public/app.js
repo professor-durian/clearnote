@@ -918,7 +918,7 @@ function calendarPanel(m) {
 function transcriptPanel(m) {
   const captions = m.segments
     .map(
-      (sg) => `<div class="line">
+      (sg) => `<div class="line" data-ms="${sg.start_ms}">
         <span class="ts">${clock(sg.start_ms)}</span>
         <div>
           <div class="sp">${esc(sg.speaker)}<sl-icon-button name="pencil" label="Rename ${esc(sg.speaker)} everywhere" data-rename="${sg.id}" style="font-size:12px"></sl-icon-button></div>
@@ -929,7 +929,7 @@ function transcriptPanel(m) {
     .join("");
   const audio = (m.mergedLines || [])
     .map(
-      (l) => `<div class="line">
+      (l) => `<div class="line" data-ms="${l.startMs}">
         <span class="ts">${clock(l.startMs)}</span>
         <div>
           <div class="sp">${esc(l.speaker)}${l.inferred ? ` <span class="muted small">(likely)</span>` : ""}${l.source === "captions" ? ` <span class="muted small">(from captions)</span>` : ""}</div>
@@ -940,7 +940,7 @@ function transcriptPanel(m) {
     .join("");
   const google = (m.gemini?.transcript || [])
     .map(
-      (l) => `<div class="line">
+      (l) => `<div class="line" data-ms="${l.startMs}">
         <span class="ts">${clock(l.startMs)}</span>
         <div><div class="sp">${esc(l.speaker)}</div><div class="say">${esc(l.text)}</div></div>
       </div>`,
@@ -965,7 +965,24 @@ function transcriptPanel(m) {
   if (!versions.length) return `<section class="panel"><p class="muted small" style="margin:0">No transcript: no captions were captured and no audio was transcribed.</p></section>`;
   const inUse = versions.some((v) => v[0] === m.transcripts?.inUse) ? m.transcripts.inUse : versions[0][0];
   const count = (k) => (m.transcripts?.counts?.[k] ? ` · ${m.transcripts.counts[k].toLocaleString()} words` : "");
+  const tracks = [...(m.audioTracks || []).filter((t) => t.bytes > 0), ...(m.driveTracks || [])];
+  const total = Math.max(0, (m.ended_at || m.started_at) - m.started_at);
+  // Listen along: the recording plays against the transcript, and the line being said is marked.
+  const player = tracks.length
+    ? `<div class="txplayer" id="txplayer">
+        <sl-icon-button id="txplay" name="play-fill" label="Play"></sl-icon-button>
+        <span class="ts" id="txtime">${clock(0)} / ${clock(total)}</span>
+        <input type="range" id="txseek" min="0" max="${total}" value="0" step="1000" aria-label="Position in the recording" />
+        <sl-select id="txspeed" size="small" value="1" hoist aria-label="Speed" style="width:86px">
+          ${[1, 1.25, 1.5, 2].map((x) => `<sl-option value="${x}">${x}×</sl-option>`).join("")}
+        </sl-select>
+        <sl-checkbox id="txfollow" size="small" checked>Follow</sl-checkbox>
+        ${tracks.map((t) => `<audio preload="none" data-offset="${t.offsetMs || 0}" src="${t.url}"></audio>`).join("")}
+      </div>
+      <p class="muted small" style="margin:0 0 10px">Click a time to play from there.${m.driveTracks?.length ? " The audio loads from Google Drive the first time." : ""}</p>`
+    : "";
   return `<section class="panel">
+    ${player}
     <div class="row" style="margin-bottom:6px;align-items:center">
       ${
         versions.length > 1
@@ -980,6 +997,69 @@ function transcriptPanel(m) {
       ${versions.length > 1 ? ` The one in use is what the notes Doc, Copy and anything sent on are made from, and what a new summary is written from unless you pick another.${m.transcripts?.choice ? "" : " You haven't picked: it's the most complete."}` : ""}</p>
     ${versions.map(([k]) => body[k].replace("<div ", `<div ${k === inUse ? "" : "hidden "}`)).join("")}
   </section>`;
+}
+
+function wireTxPlayer() {
+  const box = document.getElementById("txplayer");
+  if (!box) return;
+  const players = [...box.querySelectorAll("audio")];
+  const main = players[0];
+  const off = (a) => Number(a.dataset.offset) || 0;
+  const btn = document.getElementById("txplay");
+  const seek = document.getElementById("txseek");
+  const time = document.getElementById("txtime");
+  const follow = document.getElementById("txfollow");
+  const total = Number(seek.max);
+  const panel = box.closest(".panel");
+  const lines = () => [...panel.querySelectorAll("div[data-tx]:not([hidden]) .line[data-ms]")];
+  let dragging = false;
+  // Every track is set to the same moment of the call, each on its own clock.
+  const goTo = (ms) => {
+    for (const a of players) a.currentTime = Math.max(0, (ms - off(a)) / 1000);
+  };
+  const now = () => main.currentTime * 1000 + off(main);
+  const mark = () => {
+    const ms = now();
+    if (!dragging) seek.value = ms;
+    time.textContent = `${clock(ms)} / ${clock(total)}`;
+    let cur = null;
+    for (const l of lines()) {
+      if (Number(l.dataset.ms) <= ms + 300) cur = l;
+      else break;
+    }
+    const was = panel.querySelector(".line.now");
+    if (was === cur) return;
+    was?.classList.remove("now");
+    cur?.classList.add("now");
+    if (cur && follow.checked && !main.paused) cur.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+  const play = async () => {
+    // The second track follows the first, so the two voices stay together.
+    for (const a of players.slice(1)) a.currentTime = Math.max(0, (now() - off(a)) / 1000);
+    await Promise.all(players.map((a) => a.play().catch(() => {})));
+  };
+  const pause = () => players.forEach((a) => a.pause());
+  btn.addEventListener("click", () => (main.paused ? play() : pause()));
+  main.addEventListener("play", () => (btn.name = "pause-fill"));
+  main.addEventListener("pause", () => (btn.name = "play-fill"));
+  main.addEventListener("ended", pause);
+  main.addEventListener("timeupdate", mark);
+  seek.addEventListener("input", () => {
+    dragging = true;
+    time.textContent = `${clock(Number(seek.value))} / ${clock(total)}`;
+  });
+  seek.addEventListener("change", () => {
+    dragging = false;
+    goTo(Number(seek.value));
+    mark();
+  });
+  document.getElementById("txspeed").addEventListener("sl-change", (e) => players.forEach((a) => (a.playbackRate = Number(e.target.value))));
+  panel.addEventListener("click", (e) => {
+    const ts = e.target.closest(".line[data-ms] .ts");
+    if (!ts) return;
+    goTo(Number(ts.parentElement.dataset.ms));
+    play();
+  });
 }
 
 function audioPanel(m) {
@@ -1036,6 +1116,7 @@ function fixAudioLength(root = document) {
 
 function wireMeeting(m) {
   fixAudioLength(view);
+  wireTxPlayer();
   const title = document.getElementById("mtitle");
   title.onchange = () => api(`/meetings/${m.id}`, { method: "PATCH", body: JSON.stringify({ title: title.value }) });
 

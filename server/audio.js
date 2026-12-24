@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { db, resolveMeetingId, getSegments } from "./db.js";
-import { merge } from "./merge.js";
+import { merge, capWords } from "./merge.js";
 import { transcribeFile, transcriptionStatus } from "./transcribe.js";
 import { namesForMeeting, companiesForMeeting, transcriberPrompt, fixNames, tidyCase, nameCallSpeaker } from "./names.js";
 import { voicesReady, voiceTurns } from "./voices.js";
@@ -186,7 +186,7 @@ export async function processAudio(meetingId, { force = false, manual = false, m
         console.log(`[clearnote] transcribed ${t.track} for ${meetingId}: ${w.length} words in ${Math.round((Date.now() - started) / 1000)}s`);
       }
       // whisper times are file-relative; the file starts offset_ms into the meeting.
-      words[t.track] = w.map((x) => ({ ...x, startMs: x.startMs + t.offset_ms, endMs: x.endMs + t.offset_ms }));
+      words[t.track] = capWords(w).map((x) => ({ ...x, startMs: x.startMs + t.offset_ms, endMs: x.endMs + t.offset_ms }));
     }
 
     const captions = getSegments(meetingId).map((s) => ({
@@ -234,6 +234,22 @@ export async function processAudio(meetingId, { force = false, manual = false, m
       voiceTurns: voiceTurnsMs,
     });
     if (!captions.length) nameCallSpeaker(meetingId, result.lines); // captions off: the calendar says whose voice it is
+    // Names already given to this call's voices carry over when the same grouping is merged again.
+    const kept = force ? null : meeting.voice_names_json;
+    if (force) db.prepare(`UPDATE meetings SET voice_names_json = NULL WHERE id = ?`).run(meetingId);
+    if (kept) {
+      try {
+        const to = JSON.parse(kept);
+        for (const l of result.lines) {
+          if (!to[l.speaker]) continue;
+          const who = to[l.speaker];
+          l.speaker = who.name;
+          l.inferred = !who.byHand;
+        }
+      } catch {
+        /* no names kept */
+      }
+    }
     const names = namesForMeeting(meetingId);
     for (const l of result.lines) l.text = tidyCase(fixNames(l.text, names));
     saveInterruptions(meetingId, result.lines, voiceTurnsMs); // who cut in on whom, from the voice turns
@@ -336,7 +352,8 @@ export function registerAudioRoutes(app, { requireToken, wrap }) {
       res.json({ ok: true });
       // Recorded on another Mac: fetch its audio from Drive first.
       fetchDriveAudio(id)
-        .then(() => processAudio(id, { force: true, manual: true, myName: req.body?.myName || "" }))
+        // remerge: build the transcript again from the words and voices already worked out.
+        .then(() => processAudio(id, { force: !req.body?.remerge, manual: true, myName: req.body?.myName || "" }))
         .catch((err) => {
           console.error(`[clearnote] couldn't fetch audio for ${id}: ${err.message}`);
           setStatus.run("error", `Couldn't get the audio from Drive: ${err.message}`, id);

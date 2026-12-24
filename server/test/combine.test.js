@@ -99,3 +99,16 @@ test("captions off: voices split the call track, and names are applied to them",
   applyVoiceNames(id, [{ label: "Speaker 2", name: "Ryan Merton" }], { byHand: true });
   assert.equal(JSON.parse(get(id).merged_json)[1].speaker, "Ryan Merton");
 });
+
+test("a word stretched across a silence doesn't glue two remarks together", async () => {
+  const { capWords, phrases } = await import("../merge.js");
+  const words = [
+    { text: "hello", startMs: 1000, endMs: 1300 },
+    { text: "I'm", startMs: 1400, endMs: 600_000 }, // the transcriber's end time, after ten silent minutes
+    { text: "just", startMs: 600_100, endMs: 600_300 },
+  ];
+  assert.equal(phrases(words).length, 1);
+  const fixed = capWords(words);
+  assert.ok(fixed[1].endMs < 3000);
+  assert.equal(phrases(fixed).length, 2);
+});

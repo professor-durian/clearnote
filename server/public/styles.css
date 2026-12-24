@@ -167,3 +167,15 @@ table.plain td { padding: 4px 0; border-top: 1px solid var(--sl-color-neutral-20
 /* Work in progress on a capture: a thin moving bar, not a page reload. */
 .busy { margin: 10px 0 14px; }
 .busy sl-progress-bar { --height: 4px; display: block; margin-bottom: 6px; }
+
+/* Listen along with the transcript. */
+/* Pinned to the bottom of the window, so it's at hand wherever you've scrolled to. */
+.txplayer { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); width: min(860px, calc(100vw - 32px)); z-index: 20;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.35); display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: var(--sl-color-neutral-50); border: 1px solid var(--sl-color-neutral-200); border-radius: var(--sl-border-radius-medium); }
+.txplayer input[type="range"] { flex: 1; accent-color: var(--sl-color-primary-600); }
+.txplayer sl-icon-button { font-size: 20px; }
+.txplayer:has(audio) ~ div .line .ts, .txplayer ~ div[data-tx] .line .ts { cursor: pointer; }
+.txplayer ~ div[data-tx] .line .ts:hover { color: var(--sl-color-primary-600); text-decoration: underline; }
+.line.now { background: color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent); box-shadow: -8px 0 0 color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent), 8px 0 0 color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent); }
+section.panel:has(> .txplayer) { padding-bottom: 76px; }

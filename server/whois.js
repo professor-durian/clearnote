@@ -113,6 +113,15 @@ export function applyVoiceNames(meetingId, found, { byHand = false } = {}) {
     l.inferred = !byHand; // worked out from what was said, unless you said so yourself
   }
   db.prepare(`UPDATE meetings SET merged_json = ? WHERE id = ?`).run(JSON.stringify(lines), meetingId);
+  // Remembered against the voice labels, so merging the audio again keeps them.
+  let known = {};
+  try {
+    known = JSON.parse(db.prepare(`SELECT voice_names_json v FROM meetings WHERE id = ?`).get(meetingId)?.v || "{}");
+  } catch {
+    known = {};
+  }
+  for (const [label, name] of to) if (LABEL.test(label)) known[label] = { name, byHand };
+  db.prepare(`UPDATE meetings SET voice_names_json = ? WHERE id = ?`).run(JSON.stringify(known), meetingId);
   const add = db.prepare(`INSERT OR IGNORE INTO participants (meeting_id, name) VALUES (?, ?)`);
   for (const name of new Set(to.values())) add.run(meetingId, name);
   try {
