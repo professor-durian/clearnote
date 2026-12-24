@@ -779,7 +779,7 @@ function notesPanel(m) {
         </div>
         ${
           hasSummary
-            ? `${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>${
+            ? `${m.summaryStale ? `<sl-alert variant="warning" open style="margin-bottom:10px"><sl-icon slot="icon" name="exclamation-triangle"></sl-icon>${esc(m.summaryStale)} <a href="#" data-act="summary">Regenerate summary</a></sl-alert>` : ""}${s.headline ? `<p style="margin:0 0 6px;font-weight:600">${esc(s.headline)}</p>` : ""}<p style="margin:0">${esc(s.tldr || "")}</p>${
                 (m.summaryVersions || []).find((v) => v.current)?.source === "gemini"
                   ? `<p class="muted small" style="margin:8px 0 0">Written by Gemini in Google Meet, at no cost here. Regenerate summary writes ClearNote's own from the transcript, using your AI credits.</p>`
                   : ""

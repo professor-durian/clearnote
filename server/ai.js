@@ -234,6 +234,13 @@ Rules:
 - When an invitee list is given, prefer those spellings for owners, and treat
   anyone on it as a plausible owner even if the captions garbled their name.
   Never invent an owner who is neither a speaker nor an invitee.
+- Name people. Never write "the organiser", "the host", "Speaker 2" or "someone"
+  when the name is known: the list of who was on the call says who organised it
+  and who is who. Who leads, proposes and decides is read from who says it.
+- People listed as not on the call did not attend. They can be talked about and
+  can be given follow-ups by those present, but said and decided nothing.
+- People are often called by a short form of their name ("Cam" for Cameron):
+  match it to the full name on the list.
 - Write plainly, in the participants' own vocabulary. No corporate filler.
 - Insights are notable moments, not a second summary. Return none rather than padding.`;
 
@@ -251,7 +258,13 @@ export function header(meeting, segments, context = {}) {
   const mins = meeting.ended_at
     ? Math.round((meeting.ended_at - meeting.started_at) / 60000)
     : null;
-  const { event, attendees = [], profiles = [] } = context;
+  const { event, attendees = [], profiles = [], present = null, absent = [] } = context;
+  // Who was actually there, with how much each said: a summary that knows who
+  // led the call doesn't have to call them "the organiser".
+  const there = present?.length
+    ? `On the call: ${present.map((p) => `${p.name}${p.organizer ? " (organised the meeting)" : ""}${p.self ? " (recorded this; the notes are for them)" : ""}${p.share != null ? `, spoke ${p.share}% of the words` : ""}`).join("; ")}`
+    : null;
+  const away = absent.length ? `${present?.length ? "Invited but not on the call" : "Invited, not heard from"}: ${absent.join(", ")}` : null;
 
   // Calendar context is worth a lot here: it gives the model the real agenda
   // and real names, so owners stop being guessed from a caption spelling.
@@ -279,7 +292,8 @@ export function header(meeting, segments, context = {}) {
     `Date: ${new Date(meeting.started_at).toISOString()}`,
     mins !== null ? `Duration: ${mins} minutes` : null,
     event?.description ? `Calendar description: ${event.description.slice(0, 1500)}` : null,
-    invited,
+    there || invited,
+    away,
     known,
     `Transcript lines: ${segments.length}`,
   ]

@@ -178,6 +178,7 @@ for (const m of db
 addColumn("calendar_events", "recurring_event_id", "TEXT"); // the series a repeating event belongs to
 addColumn("meetings", "match_confidence", "TEXT");
 addColumn("meetings", "attended_json", "TEXT");
+addColumn("meetings", "summary_basis", "TEXT"); // speaker names and event the summary was written on
 addColumn("meetings", "voice_names_json", "TEXT"); // "Speaker 2" -> who that voice turned out to be // who you said was on the call, when captions couldn't tell
 addColumn("meetings", "matched_by", "TEXT");
 // Set when the title came from the platform rather than from a person, so a

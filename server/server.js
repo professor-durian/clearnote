@@ -736,6 +736,59 @@ async function summarize(meetingId, template) {
   }
 }
 
+// Who was on the call, for the summary: the speakers in the transcript, how
+// much each said, who organised it, and which invitees weren't there.
+function whoWasThere(meetingId, segments, event) {
+  const words = new Map();
+  for (const s of segments) {
+    if (!s.speaker || /^(unknown|speaker\b)/i.test(s.speaker)) continue;
+    words.set(s.speaker, (words.get(s.speaker) || 0) + String(s.text || "").split(/\s+/).length);
+  }
+  const total = [...words.values()].reduce((a, b) => a + b, 0);
+  if (!total) return {};
+  const first = (n) => String(n || "").trim().split(/\s+/)[0].toLowerCase();
+  const attendees = event?.attendees || [];
+  const matches = (a, name) => a.name && (a.name.toLowerCase() === name.toLowerCase() || first(a.name) === first(name));
+  const present = [...words]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => ({
+      name,
+      share: Math.round((100 * n) / total),
+      organizer: attendees.some((a) => a.organizer && (matches(a, name) || (people.isSelf(a.name, a.email) && people.isSelf(name)))),
+      self: people.isSelf(name) || name === config.get("displayName"),
+    }));
+  let attended = null;
+  try {
+    attended = JSON.parse(db.prepare(`SELECT attended_json a FROM meetings WHERE id = ?`).get(meetingId)?.a || "null");
+  } catch {
+    attended = null;
+  }
+  const here = (a) => people.isSelf(a.name, a.email) || present.some((p) => matches(a, p.name)) || (attended || []).some((x) => x.toLowerCase() === (a.email || "").toLowerCase());
+  const absent = attendees.filter((a) => a.response !== "declined" && !here(a)).map((a) => a.name || a.email);
+  return { present, absent };
+}
+
+// What a summary was written on: the speaker names and the calendar event.
+// When either changes afterwards, the summary is out of date.
+function summaryBasis(meetingId) {
+  const m = db.prepare(`SELECT calendar_event_id e FROM meetings WHERE id = ?`).get(meetingId);
+  const names = [...new Set(chosenTranscript(meetingId).lines.map((l) => l.speaker).filter(Boolean))].sort();
+  return JSON.stringify({ speakers: names, event: m?.e || null });
+}
+function summaryStale(meeting) {
+  const m = db.prepare(`SELECT id, summary_basis, summary_json FROM meetings WHERE id = ?`).get(meeting.id);
+  if (!m?.summary_basis || !m.summary_json) return null;
+  try {
+    const was = JSON.parse(m.summary_basis);
+    const now = JSON.parse(summaryBasis(m.id));
+    if (was.speakers.join("|") !== now.speakers.join("|")) return "The speakers were named or changed after this summary was written, so it may credit the wrong people.";
+    if (was.event !== now.event) return "This capture was linked to a calendar event after this summary was written, so it didn't know who was invited.";
+  } catch {
+    /* unreadable: say nothing */
+  }
+  return null;
+}
+
 // A summary is about to be written: name any voices that are still
 // "Speaker N" first, so the summary can say who said and owns what.
 async function nameVoicesFirst(meetingId) {
@@ -837,11 +890,12 @@ async function summarizeOnly(meetingId, template) {
   // Hand the model the calendar event too: the agenda and the real invitee
   // names make for better owners than a caption spelling.
   const event = meeting.calendar_event_id ? getEvent(meeting.calendar_event_id) : null;
-  const context = { event, attendees: event?.attendees || [], profiles: people.profilesForMeeting(meetingId) };
+  const context = { event, attendees: event?.attendees || [], profiles: people.profilesForMeeting(meetingId), ...whoWasThere(meetingId, segments, event) };
   try {
     const analysis = await analyzeMeeting(meeting, segments, template, context);
     // Recorded with the summary: which transcript it was written from.
     saveAnalysis(meetingId, { ...analysis, source: { audio: "enhanced", captions: "captions", google: "google" }[picked.source] || "captions" });
+    db.prepare(`UPDATE meetings SET summary_basis = ? WHERE id = ?`).run(summaryBasis(meetingId), meetingId);
     console.log(
       `[clearnote] summarized "${meeting.title}": ${analysis.actionItems.length} action items, ` +
         `${analysis.usage?.input_tokens ?? "?"} in / ${analysis.usage?.output_tokens ?? "?"} out`,
@@ -924,6 +978,7 @@ app.get(
     res.json({
       ...m,
       ...audioFields(m.id),
+      summaryStale: summaryStale(m),
       saved: exportStatus(m.id),
       aiUsage: meetingUsage(m.id),
       linked: linkedRecord(m.id),
