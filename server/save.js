@@ -20,6 +20,7 @@ import { meetingRule } from "./rules.js";
 import { chosenTranscript, TRANSCRIPT_LABEL } from "./transcripts.js";
 
 const run = promisify(execFile);
+import { afterCalls } from "./quiet.js";
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS meeting_exports (
@@ -319,6 +320,7 @@ export async function saveMeeting(meetingId, asked = null) {
       else if (asked?.audio && fetched) audioError = "Audio not saved: it was recorded on your other computer and is already in Drive.";
       // Asked for by hand, the files are written again even if nothing changed.
       if (!fetched && audioTo !== "off" && sig && (sig !== r.audio_sig || asked?.audio)) try {
+        if (!asked) await afterCalls("saving audio"); // making MP3s and sending them to Drive can wait for a call to end
         const { startMs, ...mp3s } = await exportMp3s(meetingId, finished);
         const next = {};
         if (audioTo === "drive") {

@@ -45,7 +45,11 @@
       let shared;
       try {
         shared = await navigator.mediaDevices.getDisplayMedia({
-          video: true, // required by Chrome; not recorded
+          // Chrome won't share a tab's sound without its picture. The picture
+          // is never recorded, so ask for the smallest, slowest one: copying
+          // full-size frames 30 times a second for a whole call costs the
+          // call itself processor time.
+          video: { frameRate: { max: 1 }, width: { max: 320 }, height: { max: 180 } },
           audio: { suppressLocalAudioPlayback: false },
           preferCurrentTab: true,
           selfBrowserSurface: "include",
@@ -62,6 +66,10 @@
         return { ok: false, error: "Chrome shared the tab without its sound. Try again and keep “Also share tab audio” ticked." };
       }
 
+      for (const v of shared.getVideoTracks()) {
+        v.contentHint = "detail";
+        v.applyConstraints({ frameRate: { max: 1 }, width: { max: 320 }, height: { max: 180 } }).catch(() => {});
+      }
       const state = { sessionId, startedAt, tracks: [], chain: {}, seq: {}, offsetMs: {}, mic: false, shared, onEnded };
       this.active = state;
       this._track(state, "tab", new MediaStream([audio]));

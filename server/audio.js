@@ -17,6 +17,7 @@ import { voicesReady, voiceTurns } from "./voices.js";
 import { saveInterruptions } from "./dynamics.js";
 import { MODEL_MB, brewPath, ensureVoiceModels, runSetup, setupState } from "./setup.js";
 import * as config from "./config.js";
+import { afterCalls } from "./quiet.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const AUDIO_DIR = process.env.CLEARNOTE_AUDIO_DIR || path.join(here, "audio");
@@ -140,6 +141,8 @@ export async function processAudio(meetingId, { force = false, manual = false, m
   if (!meeting || !tracks.length) return;
   if (!meeting.ended_at && !force) return;
   if (!force && tracks.some((t) => !t.finished)) return;
+  // Asked for by hand, it starts now. Otherwise it waits for any call that is on.
+  if (!manual && (await afterCalls("transcribing audio")) && running.has(meetingId)) return;
 
   // YouTube's own transcript is already accurate: keep the audio as a file only.
   const hasCaptions = db.prepare(`SELECT 1 FROM segments WHERE meeting_id = ? LIMIT 1`).get(meetingId);

@@ -7,6 +7,7 @@
 // (WeSpeaker, 26 MB).
 
 import { execFile } from "node:child_process";
+import { gently } from "./quiet.js";
 import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -52,8 +53,7 @@ export async function voiceTurns(file, voices) {
     );
     const out = await new Promise((resolve, reject) =>
       execFile(
-        process.execPath,
-        [path.join(path.dirname(fileURLToPath(import.meta.url)), "voices-run.js"), raw, String(voices), SEGMENT_MODEL, VOICE_MODEL],
+        ...gently(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "voices-run.js"), raw, String(voices), SEGMENT_MODEL, VOICE_MODEL]),
         { maxBuffer: 1 << 26, timeout: 60 * 60_000 },
         (e, stdout, stderr) => (e ? reject(new Error(String(stderr || e.message).trim().split("\n").pop())) : resolve(stdout)),
       ),

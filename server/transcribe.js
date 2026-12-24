@@ -10,6 +10,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
+import { gently } from "./quiet.js";
 
 /** Absolute path of a Homebrew-installed tool, or null if it isn't installed. */
 export function binPath(name) {
@@ -67,8 +68,7 @@ export async function transcribeFile(file, { prompt = "" } = {}) {
       maxBuffer: 1 << 24,
     });
     await run(
-      whisperBin() || "whisper-cli",
-      ["-m", MODEL, "-f", wav, "-l", LANGUAGE, "-ml", "1", "-sow", "-oj", "-of", base, "-np", "--vad", "-vm", VAD_MODEL,
+      ...gently(whisperBin() || "whisper-cli", ["-m", MODEL, "-f", wav, "-l", LANGUAGE, "-ml", "1", "-sow", "-oj", "-of", base, "-np", "--vad", "-vm", VAD_MODEL,
         // Keep 0.3 s either side of speech. The default (0.03 s) clipped the
         // start of a first word after a silence: "Testing" became "Podcasting".
         "--vad-speech-pad-ms", "300",
@@ -76,7 +76,7 @@ export async function transcribeFile(file, { prompt = "" } = {}) {
         // into lowercase with no punctuation and never recovers.
         "-mc", "0",
         // The call's names, so they're spelled right ("Lliam", not "Liam").
-        ...(prompt ? ["--prompt", prompt] : [])],
+        ...(prompt ? ["--prompt", prompt] : [])]),
       { maxBuffer: 1 << 26, timeout: 2 * 60 * 60 * 1000 },
     );
     return parseWhisperJson(JSON.parse(readFileSync(`${base}.json`, "utf8")));
