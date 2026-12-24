@@ -1283,14 +1283,20 @@ async function renderSeriesList() {
       </div>
       <sl-input id="sfind" size="small" placeholder="Find a meeting…" clearable style="width:220px"><sl-icon name="search" slot="prefix"></sl-icon></sl-input>
     </div>
+    <div class="row" id="sselbar" hidden style="align-items:center;gap:10px;margin-bottom:8px">
+      <span id="sselcount"></span>
+      <sl-button size="small" variant="primary" id="sselmerge">Merge selected…</sl-button>
+      <sl-button size="small" id="sselclear">Clear</sl-button>
+    </div>
     <div class="tablebox">
       <table class="meetings">
-        <colgroup><col style="width:26%"><col style="width:9%"><col style="width:15%"><col style="width:15%"><col style="width:10%"><col></colgroup>
-        <thead><tr><th>Meeting</th><th>Held</th><th>Last</th><th>First</th><th>Usual length</th><th>Usually there</th></tr></thead>
+        <colgroup><col style="width:44px"><col style="width:26%"><col style="width:9%"><col style="width:15%"><col style="width:15%"><col style="width:10%"><col></colgroup>
+        <thead><tr><th class="tick"></th><th>Meeting</th><th>Held</th><th>Last</th><th>First</th><th>Usual length</th><th>Usually there</th></tr></thead>
         <tbody>
           ${list
             .map(
               (x) => `<tr data-find="${esc(`${x.name} ${x.titles.join(" ")} ${x.people.map((p) => p.name).join(" ")}`.toLowerCase())}">
+                <td class="tick"><input type="checkbox" class="ssel" value="${x.id}" aria-label="Select ${esc(x.name)}" /></td>
                 <td><a class="mtitle" href="#/meetings/${x.id}" title="${esc(x.name)}">${esc(x.name)}</a></td>
                 <td>${x.count}</td>
                 <td>${dayOf(x.last)}</td>
@@ -1302,11 +1308,46 @@ async function renderSeriesList() {
             .join("")}
         </tbody>
       </table>
-    </div>`;
+    </div>
+    <sl-dialog label="Merge meetings" id="ssmergeDlg">
+      <p class="muted" style="margin-top:0">These become one meeting. Their captures move to the one you keep, under its name.</p>
+      <sl-radio-group id="ssmergeKeep" label="Keep"></sl-radio-group>
+      <sl-button slot="footer" id="ssmergeCancel">Cancel</sl-button>
+      <sl-button slot="footer" variant="primary" id="ssmergeGo">Merge</sl-button>
+    </sl-dialog>`;
   document.getElementById("sfind").addEventListener("sl-input", (e) => {
     const q = e.target.value.trim().toLowerCase();
     for (const tr of view.querySelectorAll("tbody tr")) tr.hidden = q && !tr.dataset.find.includes(q);
   });
+  const picked = () => [...view.querySelectorAll(".ssel:checked")].map((c) => Number(c.value));
+  const showSel = () => {
+    const n = picked().length;
+    document.getElementById("sselbar").hidden = n < 2;
+    document.getElementById("sselcount").textContent = `${n} meetings selected`;
+  };
+  view.querySelector("tbody").addEventListener("change", (e) => e.target.classList.contains("ssel") && showSel());
+  document.getElementById("sselclear").onclick = () => {
+    for (const c of view.querySelectorAll(".ssel:checked")) c.checked = false;
+    showSel();
+  };
+  const mdlg = document.getElementById("ssmergeDlg");
+  document.getElementById("sselmerge").onclick = async () => {
+    const ids = picked();
+    const rows = list.filter((x) => ids.includes(x.id)).sort((a, b) => b.count - a.count);
+    const keep = document.getElementById("ssmergeKeep");
+    keep.innerHTML = rows.map((x) => `<sl-radio value="${x.id}">${esc(x.name)} <span class="muted small">held ${x.count} time${x.count === 1 ? "" : "s"}</span></sl-radio>`).join("");
+    keep.value = String(rows[0].id);
+    await mdlg.updateComplete;
+    mdlg.show();
+  };
+  document.getElementById("ssmergeCancel").onclick = () => mdlg.hide();
+  document.getElementById("ssmergeGo").onclick = async () => {
+    const into = Number(document.getElementById("ssmergeKeep").value);
+    for (const id of picked()) if (id !== into) await api(`/series/${id}/merge`, { method: "POST", body: JSON.stringify({ into }) });
+    mdlg.hide();
+    notify(`Merged into ${list.find((x) => x.id === into)?.name || "one meeting"}.`, "success");
+    renderSeriesList();
+  };
 }
 
 // "about weekly" from the usual number of days between one capture and the next.
@@ -2635,12 +2676,12 @@ async function renderPeople() {
     </div>
     <div class="tablebox">
       <table class="meetings" style="min-width:720px">
-        <thead><tr><th style="width:28px"></th><th>Person</th><th>Meetings</th><th>Spoke in</th><th>Last met</th><th>First met</th><th></th></tr></thead>
+        <thead><tr><th class="tick"></th><th>Person</th><th>Meetings</th><th>Spoke in</th><th>Last met</th><th>First met</th><th></th></tr></thead>
         <tbody id="prows">
           ${list
             .map(
               (p) => `<tr data-find="${esc(`${p.name} ${p.email || ""} ${p.role || ""} ${p.company || ""}`.toLowerCase())}">
-                <td><input type="checkbox" class="psel" value="${p.id}" aria-label="Select ${esc(p.name)}" /></td>
+                <td class="tick"><input type="checkbox" class="psel" value="${p.id}" aria-label="Select ${esc(p.name)}" /></td>
                 <td><a class="mtitle" href="#/people/${p.id}">${esc(p.name)}</a><div class="muted small">${esc([p.role, p.company].filter(Boolean).join(", ") || p.email || "no email yet")}</div></td>
                 <td>${p.meetings}</td>
                 <td>${p.spoke}</td>
