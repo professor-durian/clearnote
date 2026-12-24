@@ -18,6 +18,7 @@ import { saveInterruptions } from "./dynamics.js";
 import { MODEL_MB, brewPath, ensureVoiceModels, runSetup, setupState } from "./setup.js";
 import * as config from "./config.js";
 import { afterCalls } from "./quiet.js";
+import { invitedOthers } from "./whois.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const AUDIO_DIR = process.env.CLEARNOTE_AUDIO_DIR || path.join(here, "audio");
@@ -208,13 +209,15 @@ export async function processAudio(meetingId, { force = false, manual = false, m
           .map((c) => c.speaker)
           .filter((s) => s && !/^unknown/i.test(s) && !(myName && s.toLowerCase().startsWith(String(myName).toLowerCase().split(" ")[0]))),
       );
+      // Captions off: the invite says how many other people there were to tell apart.
+      const groups = captions.length ? others.size : invitedOthers(meetingId).length;
       let turns = !force && tab.voices_json ? JSON.parse(tab.voices_json) : null;
-      if (!turns && others.size >= 2) {
+      if (!turns && groups >= 2) {
         try {
           const started = Date.now();
-          turns = await voiceTurns(tab.file, others.size);
+          turns = await voiceTurns(tab.file, groups);
           db.prepare(`UPDATE audio_tracks SET voices_json = ? WHERE meeting_id = ? AND track = 'tab'`).run(JSON.stringify(turns), meetingId);
-          console.log(`[clearnote] grouped ${others.size} voices for ${meetingId} in ${Math.round((Date.now() - started) / 1000)}s`);
+          console.log(`[clearnote] grouped ${groups} voices for ${meetingId} in ${Math.round((Date.now() - started) / 1000)}s`);
         } catch (err) {
           console.error(`[clearnote] voice grouping failed for ${meetingId}: ${err.message}`);
         }

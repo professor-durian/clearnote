@@ -356,6 +356,49 @@ export function relabelByVoice(aud, spk, voices) {
 }
 
 /** A run of one or two words between the same speaker on both sides is theirs. */
+/**
+ * No captions to name anyone: split the call track by voice alone. Each voice
+ * group becomes "Speaker 1", "Speaker 2"… in the order they first speak; a
+ * word said while several voices overlap stays with whoever was talking.
+ */
+export function splitByVoice(words, voices) {
+  const aud = [...(words || [])].sort((a, b) => a.startMs - b.startMs);
+  if (!aud.length || !voices?.length) return null;
+  const turns = [...voices].sort((a, b) => a.startMs - b.startMs);
+  const order = new Map();
+  const label = (v) => {
+    if (!order.has(v)) order.set(v, `Speaker ${order.size + 1}`);
+    return order.get(v);
+  };
+  const spk = new Array(aud.length).fill(null);
+  aud.forEach((w, i) => {
+    const mid = (w.startMs + w.endMs) / 2;
+    const on = turns.filter((t) => t.startMs <= mid && t.endMs >= mid);
+    if (on.length === 1) spk[i] = label(on[0].voice);
+  });
+  // Words in a gap or in cross-talk go with the nearest settled word.
+  for (let i = 0; i < spk.length; i++) if (!spk[i]) spk[i] = spk[i - 1] || null;
+  for (let i = spk.length - 1; i >= 0; i--) if (!spk[i]) spk[i] = spk[i + 1] || "Speaker 1";
+  smoothRuns(spk);
+  const out = [];
+  let cur = null;
+  let ended = false;
+  aud.forEach((w, i) => {
+    if (!cur || cur.speaker !== spk[i] || ended || w.startMs - cur.endMs > PHRASE_GAP_MS) {
+      cur = { speaker: spk[i], words: [], startMs: w.startMs, endMs: w.endMs, inferred: true };
+      out.push(cur);
+    }
+    cur.words.push(w);
+    cur.endMs = Math.max(cur.endMs, w.endMs);
+    ended = /[.?!]["')\]]*$/.test(String(w.text).trim());
+  });
+  for (const p of out) {
+    p.text = joinWords(p.words.map((w) => w.text));
+    delete p.words;
+  }
+  return order.size >= 2 ? out : null;
+}
+
 export function smoothRuns(spk, max = 2) {
   for (let pass = 0; pass < 2; pass++) {
     let i = 0;
@@ -401,7 +444,11 @@ export function merge({ captions = [], tabWords, micWords, audioStartMs = 0, aud
   const { phrases: phraseOut, lagMs } = attributeTab(tabPh, others);
   // Word-by-word alignment with the captions puts speaker changes where they
   // happen; the phrase matching is the fallback when too little lines up.
-  const tabOut = alignSpeakers(tabWords || [], others, lagMs, 20000, voiceTurns) || phraseOut;
+  const tabOut =
+    alignSpeakers(tabWords || [], others, lagMs, 20000, voiceTurns) ||
+    // Captions were off: the voices alone tell the speakers apart.
+    (!others.length && voiceTurns?.length ? splitByVoice(tabWords || [], voiceTurns) : null) ||
+    phraseOut;
   const items = tabOut.map((p) => ({ ...p, source: "audio" }));
 
   if (micWords?.length) {

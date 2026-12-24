@@ -31,6 +31,8 @@ import { usageReport, meetingUsage } from "./usage.js";
 import * as people from "./people.js";
 import * as rules from "./rules.js";
 import { fixMeetingNames } from "./names.js";
+import { combineCaptures, mergeCandidates } from "./combine.js";
+import { nameSpeakers, applyVoiceNames, setAttended, speakerState, voiceLabels, invitedOthers } from "./whois.js";
 import { toText, filenameFor } from "./export.js";
 import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAudio, onAudioDone } from "./audio.js";
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
@@ -722,6 +724,7 @@ async function summarize(meetingId, template) {
   try {
     rules.recheck(meetingId);
     fixMeetingNames(meetingId); // "Liam" -> "Lliam", from the call's invitees
+    await nameVoicesFirst(meetingId);
     await summarizeOnly(meetingId, template);
   } finally {
     try {
@@ -730,6 +733,20 @@ async function summarize(meetingId, template) {
       console.warn(`[clearnote] people sync failed: ${err.message}`);
     }
     scheduleSave(meetingId, 1000);
+  }
+}
+
+// A summary is about to be written: name any voices that are still
+// "Speaker N" first, so the summary can say who said and owns what.
+async function nameVoicesFirst(meetingId) {
+  try {
+    const m = db.prepare(`SELECT merged_json FROM meetings WHERE id = ?`).get(meetingId);
+    const labels = m?.merged_json ? voiceLabels(JSON.parse(m.merged_json)) : [];
+    if (labels.length < 2 || !invitedOthers(meetingId).length || !aiConfigured()) return;
+    const r = await nameSpeakers(meetingId);
+    if (r.named.length) console.log(`[clearnote] named ${r.named.map((n) => `${n.label} = ${n.name}`).join(", ")} for ${meetingId}`);
+  } catch (err) {
+    console.warn(`[clearnote] naming speakers failed for ${meetingId}: ${err.message}`);
   }
 }
 
@@ -934,12 +951,68 @@ app.get(
 app.delete(
   "/api/meetings/:id",
   wrap((req, res) => {
-    const synced = db.prepare(`SELECT sync_file_id FROM meetings WHERE id = ?`).get(req.params.id);
-    const info = db.prepare(`DELETE FROM meetings WHERE id = ?`).run(req.params.id);
-    if (info.changes) deleteAudio(req.params.id);
-    if (info.changes && synced?.sync_file_id) markDeleted(req.params.id, synced.sync_file_id);
-    if (info.changes) captureDeleted(req.params.id);
-    res.json({ deleted: info.changes });
+    res.json({ deleted: removeCapture(req.params.id) });
+  }),
+);
+
+/** Delete a capture here; sync and the connected app are told it's gone. */
+function removeCapture(id) {
+  const synced = db.prepare(`SELECT sync_file_id FROM meetings WHERE id = ?`).get(id);
+  const info = db.prepare(`DELETE FROM meetings WHERE id = ?`).run(id);
+  if (info.changes) deleteAudio(id);
+  if (info.changes && synced?.sync_file_id) markDeleted(id, synced.sync_file_id);
+  if (info.changes) captureDeleted(id);
+  return info.changes;
+}
+
+// Captions off: who was there, and which voice is whom.
+app.get(
+  "/api/meetings/:id/speakers",
+  wrap((req, res) => res.json(speakerState(req.params.id))),
+);
+app.post(
+  "/api/meetings/:id/speakers",
+  wrap(async (req, res) => {
+    const id = req.params.id;
+    const { attended, names, ask } = req.body || {};
+    if (attended !== undefined) setAttended(id, attended);
+    let out = { named: [], unsure: [] };
+    // Names you chose yourself are applied as they are.
+    if (names && typeof names === "object")
+      out.named = applyVoiceNames(id, Object.entries(names).map(([label, name]) => ({ label, name: String(name || "").trim() })), { byHand: true });
+    if (ask) {
+      try {
+        const r = await nameSpeakers(id);
+        out = { ...r, named: [...out.named, ...r.named] };
+      } catch (err) {
+        return res.status(502).json({ error: `Couldn't work out the speakers: ${err.message}` });
+      }
+    }
+    if (out.named.length) scheduleSave(id, 1000);
+    res.json({ ...out, state: speakerState(id) });
+  }),
+);
+
+// One call captured twice: which other captures it could be merged with.
+app.get(
+  "/api/meetings/:id/merge-candidates",
+  wrap((req, res) => res.json({ candidates: mergeCandidates(req.params.id) })),
+);
+app.post(
+  "/api/meetings/:id/merge",
+  wrap((req, res) => {
+    const other = String(req.body?.other || "");
+    if (!other) return res.status(400).json({ error: "Choose the capture to merge with." });
+    let out;
+    try {
+      out = combineCaptures(req.params.id, other, { remove: removeCapture });
+    } catch (err) {
+      return res.status(409).json({ error: err.message });
+    }
+    scheduleSave(out.kept, 1000); // the notes Doc and the connected app follow
+    // The removed capture's own notes Doc would be a second Doc for one call.
+    if (out.spareDoc) drive.binFile(out.spareDoc).catch((err) => console.warn(`[clearnote] couldn't bin the spare notes Doc: ${err.message}`));
+    res.json({ ...out, meeting: getMeeting(out.kept) });
   }),
 );
 

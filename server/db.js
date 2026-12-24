@@ -177,6 +177,7 @@ for (const m of db
 }
 addColumn("calendar_events", "recurring_event_id", "TEXT"); // the series a repeating event belongs to
 addColumn("meetings", "match_confidence", "TEXT");
+addColumn("meetings", "attended_json", "TEXT"); // who you said was on the call, when captions couldn't tell
 addColumn("meetings", "matched_by", "TEXT");
 // Set when the title came from the platform rather than from a person, so a
 // calendar match may improve it without overwriting a title you typed.
@@ -231,7 +232,7 @@ export function isGenericTitle(title) {
   const t = (title || "").trim();
   if (!t) return true;
   return (
-    /^(untitled meeting|meet|zoom meeting|teams meeting|google meet|microsoft teams)$/i.test(t) ||
+    /^(untitled meeting|meet|zoom meeting|teams meeting|google meet|microsoft teams|microsoft teams meeting)$/i.test(t) ||
     /^meet\s+[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(t) ||
     // A bare room code, which is what Meet puts in the tab title.
     /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(t) ||

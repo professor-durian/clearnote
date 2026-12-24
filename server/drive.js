@@ -60,6 +60,9 @@ export const fileUrl = (id) => `https://drive.google.com/file/d/${id}/view`;
 export const docUrl = (id) => `https://docs.google.com/document/d/${id}/edit`;
 export const folderUrl = (id) => `https://drive.google.com/drive/folders/${id}`;
 
+/** Move a file ClearNote made to Drive's bin (it can be restored from there). */
+export const binFile = (id) => call(`${DRIVE}/files/${id}`, { method: "PATCH", body: { trashed: true } });
+
 /** Still there and not in the bin? */
 async function alive(id) {
   if (!id) return false;

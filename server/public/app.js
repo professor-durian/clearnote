@@ -128,6 +128,131 @@ async function copyFrom(m, what) {
 }
 
 /** The redo actions, shared by the list's row menu and the meeting page. */
+// Captions were off or wrong: say who was on the call and which voice is whom.
+async function speakersDialog(m) {
+  let st = await api(`/meetings/${m.id}/speakers`);
+  document.getElementById("spkDlg")?.remove();
+  const dlg = document.createElement("sl-dialog");
+  dlg.id = "spkDlg";
+  dlg.label = "Name the speakers";
+  dlg.style.setProperty("--width", "640px");
+  document.body.appendChild(dlg);
+  const who = (p) => p.name || p.email;
+  const key = (p) => p.email || p.name;
+  const draw = (note = "") => {
+    const here = st.attended ? st.attended.map((x) => x.toLowerCase()) : null;
+    const on = (p) => !here || here.includes((p.email || "").toLowerCase()) || here.includes((p.name || "").toLowerCase());
+    const names = st.invited.filter((p) => p.name && on(p)).map((p) => p.name);
+    dlg.innerHTML = `
+      ${note ? `<p style="margin-top:0">${esc(note)}</p>` : ""}
+      ${
+        st.invited.length
+          ? `<h3 style="margin:0 0 6px;font-size:14px">Who was on the call</h3>
+             <div class="stack" style="gap:4px" id="spkHere">
+               ${st.invited.map((p) => `<sl-checkbox value="${esc(key(p))}" ${on(p) ? "checked" : ""}>${esc(who(p))}${[p.role, p.company].filter(Boolean).length ? ` <span class="muted">· ${esc([p.role, p.company].filter(Boolean).join(", "))}</span>` : ""}</sl-checkbox>`).join("")}
+             </div>`
+          : `<p class="muted" style="margin-top:0">This call isn't linked to a calendar event, so type each name.</p>`
+      }
+      <h3 style="margin:16px 0 6px;font-size:14px">Voices</h3>
+      ${
+        st.voices.length
+          ? st.voices
+              .map(
+                (v, i) => `<div style="margin-bottom:12px">
+                  <sl-input size="small" data-voice="${esc(v.label)}" value="${esc(v.named ? v.label : "")}" placeholder="${esc(v.label)}" list="spkNames" label="${esc(v.label)} · ${v.words.toLocaleString()} words"></sl-input>
+                  ${v.sample ? `<div class="muted small" style="margin-top:3px">“${esc(v.sample)}…”</div>` : ""}
+                </div>`,
+              )
+              .join("")
+          : `<p class="muted">No one else's lines in this transcript.</p>`
+      }
+      ${names.length ? `<p class="muted small" style="margin:0">Names to use: ${names.map(esc).join(", ")}</p>` : ""}
+      ${
+        st.voices.filter((v) => !v.named).length === 1 && names.length > 1
+          ? `<p class="muted small">The other voices haven't been told apart yet. Save who was on the call, then use Transcribe the audio on the computer that recorded it.</p>`
+          : ""
+      }
+      <sl-button slot="footer" id="spkCancel">Close</sl-button>
+      <sl-button slot="footer" id="spkAsk"><sl-icon slot="prefix" name="stars"></sl-icon>Work it out from the call</sl-button>
+      <sl-button slot="footer" variant="primary" id="spkSave">Save</sl-button>`;
+    dlg.querySelector("#spkCancel").onclick = () => dlg.hide();
+    const send = async (ask, btn) => {
+      const boxes = [...dlg.querySelectorAll("#spkHere sl-checkbox")];
+      const names = {};
+      for (const el of dlg.querySelectorAll("sl-input[data-voice]")) {
+        const v = el.value.trim();
+        if (v && v !== el.dataset.voice) names[el.dataset.voice] = v;
+      }
+      btn.loading = true;
+      try {
+        const r = await api(`/meetings/${m.id}/speakers`, {
+          method: "POST",
+          body: JSON.stringify({ ...(boxes.length ? { attended: boxes.filter((b) => b.checked).map((b) => b.value) } : {}), names, ask }),
+        });
+        st = r.state;
+        if (!ask) {
+          dlg.hide();
+          notify("Speakers saved.", "success");
+          return;
+        }
+        draw(r.reason || (r.named.length ? `Named ${r.named.map((n) => `${n.label} as ${n.name}`).join(", ")}.${r.unsure.length ? ` Not sure about ${r.unsure.join(", ")}: name them below if you know.` : ""}` : "Couldn't tell who is who from what was said. Name them below if you know."));
+      } catch (err) {
+        btn.loading = false;
+        notify(err.message, "danger");
+      }
+    };
+    dlg.querySelector("#spkAsk").onclick = (e) => send(true, e.currentTarget);
+    dlg.querySelector("#spkSave").onclick = (e) => send(false, e.currentTarget);
+  };
+  dlg.addEventListener("sl-after-hide", (e) => e.target === dlg && route());
+  draw();
+  await dlg.updateComplete; // a dialog shown before its first draw stays closed
+  dlg.show();
+}
+
+// One call that was captured twice: pick the other capture and put them together.
+async function mergeCaptureDialog(m) {
+  const { candidates } = await api(`/meetings/${m.id}/merge-candidates`);
+  document.getElementById("capMergeDlg")?.remove();
+  const when = (o) => new Date(o.started_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const dlg = document.createElement("sl-dialog");
+  dlg.id = "capMergeDlg";
+  dlg.label = "Merge with another capture";
+  dlg.innerHTML = candidates.length
+    ? `<p class="muted" style="margin-top:0">Use this when one call was captured twice. The capture with the audio or the fuller transcript is kept.
+        It takes the other one's calendar event, people, captions, summary and notes Doc where it has none, and the other capture is removed.</p>
+      <sl-select id="capMergeWith" label="Same call as" placeholder="Choose a capture" hoist>
+        ${candidates.map((o) => `<sl-option value="${o.id}">${esc(o.title || "Untitled")} · ${esc(when(o))}${o.sameTime ? " · same time" : ""}</sl-option>`).join("")}
+      </sl-select>
+      <sl-button slot="footer" id="capMergeCancel">Cancel</sl-button>
+      <sl-button slot="footer" variant="primary" id="capMergeGo">Merge</sl-button>`
+    : `<p class="muted" style="margin-top:0">No other capture from around the same time to merge with.</p>
+      <sl-button slot="footer" id="capMergeCancel">Close</sl-button>`;
+  document.body.appendChild(dlg);
+  const same = candidates.filter((o) => o.sameTime);
+  if (same.length === 1) dlg.querySelector("#capMergeWith").value = same[0].id;
+  dlg.querySelector("#capMergeCancel").onclick = () => dlg.hide();
+  const go = dlg.querySelector("#capMergeGo");
+  if (go)
+    go.onclick = async () => {
+      const other = dlg.querySelector("#capMergeWith").value;
+      if (!other) return;
+      go.loading = true;
+      try {
+        const r = await api(`/meetings/${m.id}/merge`, { method: "POST", body: JSON.stringify({ other }) });
+        dlg.hide();
+        notify(r.took.length ? `Merged. Added: ${r.took.join(", ")}.` : "Merged.", "success");
+        if (location.hash.startsWith(`#/m/${r.kept}`)) route();
+        else location.hash = `#/m/${r.kept}`;
+      } catch (err) {
+        go.loading = false;
+        notify(err.message, "danger");
+      }
+    };
+  await dlg.updateComplete;
+  dlg.show();
+}
+
 async function runAction(action, m, opts) {
   try {
     if (action === "open") return void (location.hash = `#/m/${m.id}`);
@@ -135,6 +260,8 @@ async function runAction(action, m, opts) {
     if (action === "txt") return void (location.href = `/api/meetings/${m.id}/export.txt`);
     if (action === "copy-notes") return copyFrom(m, "notes");
     if (action === "copy-transcript") return copyFrom(m, "transcript");
+    if (action === "merge") return mergeCaptureDialog(m);
+    if (action === "speakers") return speakersDialog(m);
     if (action === "retranscribe") {
       await api(`/meetings/${m.id}/retranscribe`, { method: "POST", body: "{}" });
       notify("Re-transcribing the audio. This takes a few minutes for a long call.");
@@ -188,6 +315,7 @@ function actionMenu(m, { compact = true } = {}) {
       <sl-menu-item value="copy-transcript"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy transcript</sl-menu-item>
       <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download transcript (.txt)</sl-menu-item>
       <sl-divider></sl-divider>
+      <sl-menu-item value="merge"><sl-icon slot="prefix" name="union"></sl-icon>Merge with another capture…</sl-menu-item>
       <sl-menu-item value="delete"><sl-icon slot="prefix" name="trash"></sl-icon>Delete…</sl-menu-item>
     </sl-menu>
   </sl-dropdown>`;
@@ -449,7 +577,15 @@ async function renderList({ q, tag: tagName, person } = {}) {
     route();
   });
   wirePeopleFilter();
-  if (all.some((m) => m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus))) refreshSoon();
+  if (all.some((m) => m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus))) {
+    // Only the rows being worked on are watched.
+    const busy = new Set(all.filter((m) => m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus)).map((m) => m.id));
+    const sig = (list) => list.filter((m) => busy.has(m.id)).map(busySig).sort().join("|");
+    refreshSoon(async () => {
+      const r = await api("/meetings");
+      return sig(Array.isArray(r) ? r : r.meetings || []);
+    }, sig(all));
+  }
 }
 
 function wirePeopleFilter() {
@@ -462,13 +598,32 @@ function wirePeopleFilter() {
 }
 
 let refreshTimer = null;
-function refreshSoon() {
+// While something is being worked on, check quietly in the background and
+// redraw the page only once its state has changed: no blinking in between.
+// How the audio transcript got its names: captions when there were any,
+// otherwise the voices themselves and what was said on the call.
+const audioNote = (m) =>
+  m.recordType === "merged" && !m.hasCaptions
+    ? "ClearNote transcribed the recording. Captions were off, so speakers were told apart by voice and named from what was said; names marked (likely) were worked out, not captured."
+    : RECORD_TYPE[m.recordType] || "";
+const busySig = (m) => `${m.id}:${m.status}:${m.audioStatus || ""}:${m.recordType || ""}:${m.saved?.savedAt || ""}`;
+function refreshSoon(sig, was) {
   clearTimeout(refreshTimer);
   const at = location.hash;
-  refreshTimer = setTimeout(() => {
+  refreshTimer = setTimeout(async () => {
+    if (location.hash !== at) return;
+    let now = null;
+    try {
+      now = await sig();
+    } catch {
+      /* server restarting: try again */
+    }
+    if (location.hash !== at) return;
     // Don't yank the page from under someone typing.
-    if (location.hash === at && !view.contains(document.activeElement?.closest?.("[contenteditable], sl-input, input, textarea"))) route();
-  }, 6000);
+    const typing = view.contains(document.activeElement?.closest?.("[contenteditable], sl-input, input, textarea"));
+    if (now !== null && now !== was && !typing) route();
+    else refreshSoon(sig, was);
+  }, 5000);
 }
 
 // ----------------------------------------------------------- meeting page
@@ -476,7 +631,7 @@ function refreshSoon() {
 const TX_NAME = { audio: "From audio", captions: "From captions", google: "From Google Meet" };
 // What each transcript version is, shown beside the version picker.
 const TX_HINTS = {
-  audio: (m) => RECORD_TYPE[m.recordType] || "",
+  audio: (m) => audioNote(m),
   captions: (m) => (m.recordType === "gemini" ? "Written by Google Meet. ClearNote captured none of its own on this call." : "Click a line to fix it. Use the pencil to rename a speaker everywhere."),
   google: () => "Written by Google Meet, from its notes Doc. Times within each few minutes are estimates.",
 };
@@ -557,6 +712,7 @@ async function renderMeeting(id, tabName = "notes") {
           <sl-menu>
             <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download transcript (.txt)</sl-menu-item>
             <sl-divider></sl-divider>
+            <sl-menu-item value="merge"><sl-icon slot="prefix" name="union"></sl-icon>Merge with another capture…</sl-menu-item>
             <sl-menu-item value="delete"><sl-icon slot="prefix" name="trash"></sl-icon>Delete…</sl-menu-item>
           </sl-menu>
         </sl-dropdown>
@@ -587,7 +743,14 @@ async function renderMeeting(id, tabName = "notes") {
   const tabs = document.getElementById("mtabs");
   showTab(tabs, tabName);
   tabs.addEventListener("sl-tab-show", (e) => history.replaceState(null, "", `#/m/${m.id}/${e.detail.name}`));
-  if (m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus)) refreshSoon();
+  if (m.status === "processing" || ["recording", "transcribing"].includes(m.audioStatus)) {
+    const what = m.audioStatus === "recording" ? "Recording" : m.audioStatus === "transcribing" ? "Transcribing the audio" : "Writing the summary";
+    view.querySelector(".mhead")?.insertAdjacentHTML(
+      "beforebegin",
+      `<div class="busy"><sl-progress-bar indeterminate label="${what}"></sl-progress-bar><span class="muted small">${what}… This page updates by itself when it's done.</span></div>`,
+    );
+    refreshSoon(async () => busySig(await api(`/meetings/${id}`)), busySig(m));
+  }
 }
 
 function notesPanel(m) {
@@ -664,6 +827,7 @@ function notesPanel(m) {
       <section class="panel">
         <h2>People</h2>
         ${people.length ? people.map((p) => `<div>${esc(p)}</div>`).join("") : `<p class="muted" style="margin:0">No speakers captured.</p>`}
+        ${["merged", "partial"].includes(m.recordType) ? `<p class="small" style="margin:10px 0 0"><a href="#" data-act="speakers">Name the speakers…</a></p>` : ""}
         ${
           m.silentInvitees?.length
             ? `<p class="muted small" style="margin:10px 0 0">${m.hasCaptions ? "Invited, not heard from" : "Invited"}: ${esc(
@@ -786,7 +950,7 @@ function transcriptPanel(m) {
   // summaries, the notes Doc and Copy use.
   const fromGoogle = m.recordType === "gemini";
   const versions = [
-    audio && ["audio", m.recordType === "partial" ? "From audio (part of the call) · transcribed by ClearNote" : "From audio · transcribed by ClearNote", RECORD_TYPE[m.recordType] || ""],
+    audio && ["audio", m.recordType === "partial" ? "From audio (part of the call) · transcribed by ClearNote" : "From audio · transcribed by ClearNote", audioNote(m)],
     m.segments.length &&
       (fromGoogle
         ? ["captions", "From Google Meet · Google's own transcript", "Written by Google Meet. ClearNote captured none of its own on this call."]

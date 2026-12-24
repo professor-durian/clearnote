@@ -440,6 +440,64 @@ export async function summarizeSeries(context) {
   return { ...parsed, usage };
 }
 
+const WHO_SYSTEM = `You are given the transcript of a call that was recorded without captions. Some voices are labelled "Speaker 1", "Speaker 2" and so on; each label is one voice. Work out which invited person each voice is.
+
+Evidence, strongest first: a voice introducing itself ("I'm Frank"); a voice being addressed by name just before or after it speaks ("Frank, what do you think?" followed by that voice answering); a voice speaking from a role or company that only one invitee has. A voice saying someone's name is evidence that the voice is NOT that person.
+
+Rules:
+- Use only the invited names given, spelled exactly as given. If a voice is none of them, or you cannot tell, give name null.
+- "high": introduced themselves or was clearly addressed by name more than once. "medium": one clear cue, or a role that fits only one person. "low": a guess.
+- Two labels can be the same person if the evidence says so.
+- Never give the recorder's own name to a voice.
+- evidence: one short sentence, quoting a few words from the transcript.`;
+
+const WhoIsSpeaking = z.object({
+  speakers: z.array(
+    z.object({
+      label: z.string().describe('The voice label, e.g. "Speaker 2"'),
+      name: z.string().nullable().describe("The invited person's name exactly as given, or null"),
+      confidence: z.enum(["high", "medium", "low"]),
+      evidence: z.string(),
+    }),
+  ),
+});
+
+/** Which invited person each unnamed voice is, from what is said on the call. */
+export async function whoIsSpeaking(context, meetingId = null) {
+  const { parsed, usage } = await withFallback(
+    "naming speakers",
+    {
+      anthropic: async () => {
+        const response = await client().messages.parse({
+          model: config.get("anthropicModel"),
+          max_tokens: 4000,
+          system: WHO_SYSTEM,
+          thinking: { type: "adaptive" },
+          output_config: { effort: "medium", format: zodOutputFormat(WhoIsSpeaking) },
+          messages: [{ role: "user", content: context }],
+        });
+        const fail = (msg) => Object.assign(new Error(msg), { usage: response.usage });
+        if (response.stop_reason === "refusal") throw fail("the model declined to name the speakers");
+        if (!response.parsed_output) throw fail("the model's answer did not match the schema");
+        return { parsed: response.parsed_output, usage: response.usage, model: response.model };
+      },
+      openrouter: async () => {
+        const { text, usage, model } = await openRouter({
+          max_tokens: 4000,
+          messages: [
+            { role: "system", content: WHO_SYSTEM },
+            { role: "user", content: context },
+          ],
+          response_format: { type: "json_schema", json_schema: { name: "who_is_speaking", strict: true, schema: z.toJSONSchema(WhoIsSpeaking) } },
+        });
+        return { parsed: WhoIsSpeaking.parse(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""))), usage, model };
+      },
+    },
+    meetingId,
+  );
+  return { ...parsed, usage };
+}
+
 /** A question about one recurring meeting, over its captures' summaries and matching lines. */
 export async function askSeries(context, question, history = []) {
   return withFallback("question", {
