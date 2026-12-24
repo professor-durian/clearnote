@@ -122,3 +122,25 @@ test("a profile from another computer applies only when it's newer", () => {
   people.applyProfiles([{ email: "quinn.okafor@example.com", role: "CFO", company: "Northwind", at: at + 1000 }]);
   assert.equal(people.getPerson(dana.id).role, "CFO");
 });
+
+test("merging by hand is remembered and repeated on another computer's people", async () => {
+  const people = await import("../people.js");
+  const { db } = await import("../db.js");
+  const mk = (name, email) => db.prepare(`INSERT INTO people (name, email, created_at) VALUES (?, ?, ?)`).run(name, email, Date.now()).lastInsertRowid;
+  const a = mk("Zed", null);
+  const b = mk("Zed Quillon", "zq@example.com");
+  people.mergeByHand([a, b], b);
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM people WHERE id = ?`).get(a).n, 0);
+  const shared = people.peopleShared().filter((l) => l.into === "zq@example.com");
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].kind, "same");
+  // The "other computer": the same two people, apart again.
+  const a2 = mk("Zed", null);
+  db.prepare(`DELETE FROM person_aliases WHERE alias = 'zed'`).run();
+  assert.equal(people.applyPeopleShared(shared), 1);
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM people WHERE id = ?`).get(a2).n, 0);
+  assert.equal(people.applyPeopleShared(shared), 0);
+  // The later word on a pair wins when two lists meet.
+  const both = people.mergePeopleShared([{ a: "x", b: "y", kind: "same", into: "y", at: 1 }], [{ a: "x", b: "y", kind: "different", at: 2 }]);
+  assert.equal(both.find((l) => l.a === "x").kind, "different");
+});

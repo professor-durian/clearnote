@@ -439,6 +439,27 @@ app.get(
   "/api/people",
   wrap((req, res) => res.json(people.listPeople({ q: req.query.q, sort: req.query.sort, includeHidden: req.query.hidden === "1" }))),
 );
+// Pairs that look like one person, for the People page to offer.
+app.get(
+  "/api/people/duplicates",
+  wrap((_req, res) => res.json(people.duplicateSuggestions())),
+);
+app.post(
+  "/api/people/merge",
+  wrap((req, res) => {
+    const ids = (req.body?.ids || []).map(Number).filter(Boolean);
+    const into = Number(req.body?.into);
+    if (ids.length < 2 || !ids.includes(into)) return res.status(400).json({ error: "pick at least two people and one of them to keep" });
+    res.json({ merged: people.mergeByHand(ids, into), into: people.getPerson(into) });
+  }),
+);
+app.post(
+  "/api/people/distinct",
+  wrap((req, res) => {
+    people.markDistinct(Number(req.body?.a), Number(req.body?.b));
+    res.json({ ok: true });
+  }),
+);
 app.get(
   "/api/people/:id",
   wrap((req, res) => {
@@ -461,7 +482,7 @@ app.post(
 app.post(
   "/api/people/:id/merge",
   wrap((req, res) => {
-    people.mergePeople(Number(req.params.id), Number(req.body?.into));
+    people.mergeByHand([Number(req.params.id)], Number(req.body?.into));
     res.json(people.getPerson(Number(req.body?.into)));
   }),
 );

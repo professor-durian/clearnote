@@ -437,3 +437,124 @@ export function peopleForMeetings(meetingIds) {
   for (const r of rows) (out[r.meeting_id] ||= []).push({ id: r.id, name: r.name });
   return out;
 }
+
+
+// ---- Merging by hand, and remembering it ---------------------------------
+// People are worked out on each computer from its own captures, so a merge
+// made here is remembered as "these two are one" (or "these two are not") and
+// travels in the shared settings file for the other computers to repeat.
+db.exec(`CREATE TABLE IF NOT EXISTS people_links (
+  a TEXT NOT NULL, b TEXT NOT NULL, kind TEXT NOT NULL, into_key TEXT, at INTEGER NOT NULL,
+  PRIMARY KEY (a, b)
+)`);
+const keyOf = (p) => (p.email ? p.email.toLowerCase() : `name:${norm(p.name)}`);
+const pairOf = (x, y) => (x < y ? [x, y] : [y, x]);
+const putLink = db.prepare(
+  `INSERT INTO people_links (a, b, kind, into_key, at) VALUES (?, ?, ?, ?, ?)
+   ON CONFLICT(a, b) DO UPDATE SET kind = excluded.kind, into_key = excluded.into_key, at = excluded.at WHERE excluded.at > people_links.at`,
+);
+function byKey(key) {
+  if (!key) return null;
+  if (!key.startsWith("name:")) return byEmail.get(key) || null;
+  const n = key.slice(5);
+  return byAlias.get(n) || db.prepare(`SELECT * FROM people`).all().find((p) => norm(p.name) === n) || null;
+}
+
+/** Merge several people into one, on your say-so. */
+export function mergeByHand(ids, intoId) {
+  const into = db.prepare(`SELECT * FROM people WHERE id = ?`).get(intoId);
+  if (!into) throw new Error("unknown person");
+  const intoKey = keyOf(into);
+  let n = 0;
+  for (const id of [...new Set(ids.map(Number))]) {
+    if (id === intoId) continue;
+    const from = db.prepare(`SELECT * FROM people WHERE id = ?`).get(id);
+    if (!from) continue;
+    const fromKey = keyOf(from);
+    mergePeople(id, intoId);
+    if (fromKey !== intoKey) putLink.run(...pairOf(fromKey, intoKey), "same", intoKey, Date.now());
+    n++;
+  }
+  return n;
+}
+
+/** "These two are different people": stop suggesting them. */
+export function markDistinct(idA, idB) {
+  const a = db.prepare(`SELECT * FROM people WHERE id = ?`).get(idA);
+  const b = db.prepare(`SELECT * FROM people WHERE id = ?`).get(idB);
+  if (!a || !b) throw new Error("unknown person");
+  putLink.run(...pairOf(keyOf(a), keyOf(b)), "different", null, Date.now());
+}
+
+export const peopleShared = () => db.prepare(`SELECT a, b, kind, into_key "into", at FROM people_links ORDER BY a, b`).all();
+
+/** Both computers' lists as one; the later word on a pair wins. */
+export function mergePeopleShared(local = [], remote = []) {
+  const out = new Map();
+  for (const l of [...(remote || []), ...(local || [])]) {
+    if (!l?.a || !l?.b) continue;
+    const k = `${l.a}|${l.b}`;
+    const cur = out.get(k);
+    if (!cur || (l.at || 0) > (cur.at || 0)) out.set(k, l);
+  }
+  return [...out.values()].sort((x, y) => (x.a + x.b).localeCompare(y.a + y.b));
+}
+
+/** Repeat here the merges made on another computer. Returns how many were made. */
+export function applyPeopleShared(list = []) {
+  let n = 0;
+  for (const l of list || []) {
+    if (!l?.a || !l?.b || !l.kind) continue;
+    putLink.run(l.a, l.b, l.kind, l.into || null, l.at || 0);
+    if (l.kind !== "same") continue;
+    const into = byKey(l.into);
+    const from = byKey(l.into === l.a ? l.b : l.a);
+    if (into && from && into.id !== from.id) {
+      mergePeople(from.id, into.id);
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Pairs in People that look like one person, best guess of which to keep first. */
+export function duplicateSuggestions() {
+  const list = listPeople({});
+  const letters = (s) => norm(s).replace(/[^\p{L}\p{N}]/gu, "");
+  const tokens = (p) => norm(p.name).split(" ").filter(Boolean);
+  const isAddress = (p) => p.name.includes("@");
+  const apart = new Set(db.prepare(`SELECT a, b FROM people_links WHERE kind = 'different'`).all().map((r) => `${r.a}|${r.b}`));
+  const seen = new Set();
+  const out = [];
+  const add = (x, y, why) => {
+    if (x.id === y.id) return;
+    const k = pairOf(x.id, y.id).join("-");
+    if (seen.has(k) || apart.has(pairOf(keyOf(x), keyOf(y)).join("|"))) return;
+    seen.add(k);
+    // Keep the fuller record: a real name over an address, then an address on file, then more calls.
+    const score = (p) => (isAddress(p) ? 0 : 4) + (tokens(p).length > 1 ? 2 : 0) + (p.email ? 1 : 0) + Math.min(p.meetings, 500) / 1000;
+    const [keep, other] = score(x) >= score(y) ? [x, y] : [y, x];
+    out.push({ keep, other, why });
+  };
+  for (const p of list) {
+    for (const q of list) {
+      if (q.id <= p.id) continue;
+      if (letters(p.name) && letters(p.name) === letters(q.name)) add(p, q, "Same name");
+    }
+    // A first name alone, and only one person here with that first name.
+    if (tokens(p).length === 1 && !isAddress(p) && !p.email) {
+      const full = list.filter((q) => q.id !== p.id && tokens(q).length > 1 && tokens(q)[0] === tokens(p)[0]);
+      if (full.length === 1) add(p, full[0], `Only one ${full[0].name.split(" ")[0]} here has a full name`);
+    }
+    // An address that spells out someone else's name.
+    if (p.email) {
+      const local = letters(p.email.split("@")[0]);
+      for (const q of list) {
+        if (q.id === p.id || isAddress(q) || tokens(q).length < 2) continue;
+        const n = letters(q.name);
+        if (n.length >= 6 && local.includes(n) && q.email !== p.email && (isAddress(p) || !p.email || tokens(p).length < 2)) add(p, q, "The address spells this name");
+      }
+    }
+  }
+  return out;
+}

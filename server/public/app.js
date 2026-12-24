@@ -2586,7 +2586,7 @@ let peopleSort = "meetings";
 
 async function renderPeople() {
   view.innerHTML = loading("Loading people…");
-  const list = await api(`/people?sort=${peopleSort}`);
+  const [list, dupes] = await Promise.all([api(`/people?sort=${peopleSort}`), api(`/people/duplicates`).catch(() => [])]);
   if (!list.length) {
     view.innerHTML = `<h1>People</h1><div class="empty"><b>No one yet.</b><br/>People appear here from the speakers in your calls
       and the invitees on matched calendar events.</div>`;
@@ -2605,13 +2605,42 @@ async function renderPeople() {
         <sl-radio-button value="name">A–Z</sl-radio-button>
       </sl-radio-group>
     </div>
+    ${
+      dupes.length
+        ? `<section class="panel" id="pdupes">
+      <h2>Possibly the same person</h2>
+      <p class="muted small" style="margin:0 0 8px">Merging moves the first person's calls and names to the second.</p>
+      ${dupes
+        .map(
+          (d) => `<div class="row duperow" style="align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line, #e5e5e5)">
+        <div style="flex:1 1 320px;min-width:0">
+          <b>${esc(d.other.name)}</b> <span class="muted small">${esc(d.other.email || "no email")} · ${d.other.meetings} call${d.other.meetings === 1 ? "" : "s"}</span>
+          <span class="muted">into</span>
+          <b>${esc(d.keep.name)}</b> <span class="muted small">${esc(d.keep.email || "no email")} · ${d.keep.meetings} call${d.keep.meetings === 1 ? "" : "s"}</span>
+          <div class="muted small">${esc(d.why)}</div>
+        </div>
+        <sl-button size="small" variant="primary" data-dmerge="${d.other.id},${d.keep.id}">Merge</sl-button>
+        <sl-button size="small" data-dswap="${d.keep.id},${d.other.id}" title="Keep the other name instead">Keep “${esc(d.other.name)}”</sl-button>
+        <sl-button size="small" data-dnot="${d.other.id},${d.keep.id}">Not the same</sl-button>
+      </div>`,
+        )
+        .join("")}
+    </section>`
+        : ""
+    }
+    <div class="row" id="pselbar" hidden style="align-items:center;gap:10px;margin-bottom:8px">
+      <span id="pselcount"></span>
+      <sl-button size="small" variant="primary" id="pselmerge">Merge selected…</sl-button>
+      <sl-button size="small" id="pselclear">Clear</sl-button>
+    </div>
     <div class="tablebox">
       <table class="meetings" style="min-width:720px">
-        <thead><tr><th>Person</th><th>Meetings</th><th>Spoke in</th><th>Last met</th><th>First met</th><th></th></tr></thead>
+        <thead><tr><th style="width:28px"></th><th>Person</th><th>Meetings</th><th>Spoke in</th><th>Last met</th><th>First met</th><th></th></tr></thead>
         <tbody id="prows">
           ${list
             .map(
               (p) => `<tr data-find="${esc(`${p.name} ${p.email || ""} ${p.role || ""} ${p.company || ""}`.toLowerCase())}">
+                <td><input type="checkbox" class="psel" value="${p.id}" aria-label="Select ${esc(p.name)}" /></td>
                 <td><a class="mtitle" href="#/people/${p.id}">${esc(p.name)}</a><div class="muted small">${esc([p.role, p.company].filter(Boolean).join(", ") || p.email || "no email yet")}</div></td>
                 <td>${p.meetings}</td>
                 <td>${p.spoke}</td>
@@ -2623,11 +2652,62 @@ async function renderPeople() {
             .join("")}
         </tbody>
       </table>
-    </div>`;
+    </div>
+    <sl-dialog label="Merge people" id="pmergeDlg">
+      <p class="muted" style="margin-top:0">These become one person. Their calls, names and addresses move to the one you keep.</p>
+      <sl-radio-group id="pmergeKeep" label="Keep"></sl-radio-group>
+      <sl-button slot="footer" id="pmergeCancel">Cancel</sl-button>
+      <sl-button slot="footer" variant="primary" id="pmergeGo">Merge</sl-button>
+    </sl-dialog>`;
   document.getElementById("psort").addEventListener("sl-change", (e) => {
     peopleSort = e.target.value;
     renderPeople();
   });
+  const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+  const picked = () => [...document.querySelectorAll(".psel:checked")].map((c) => Number(c.value));
+  const selbar = document.getElementById("pselbar");
+  const showSel = () => {
+    const n = picked().length;
+    selbar.hidden = n < 2;
+    document.getElementById("pselcount").textContent = `${n} people selected`;
+  };
+  document.getElementById("prows").addEventListener("change", (e) => e.target.classList.contains("psel") && showSel());
+  document.getElementById("pselclear").onclick = () => {
+    for (const c of document.querySelectorAll(".psel:checked")) c.checked = false;
+    showSel();
+  };
+  const mdlg = document.getElementById("pmergeDlg");
+  document.getElementById("pselmerge").onclick = async () => {
+    const ids = picked();
+    const rows = list.filter((p) => ids.includes(p.id)).sort((a, b) => b.meetings - a.meetings);
+    const keep = document.getElementById("pmergeKeep");
+    keep.innerHTML = rows.map((p) => `<sl-radio value="${p.id}">${esc(p.name)} <span class="muted small">${esc(p.email || "no email")} · ${p.meetings} call${p.meetings === 1 ? "" : "s"}</span></sl-radio>`).join("");
+    keep.value = String(rows[0].id);
+    await mdlg.updateComplete;
+    mdlg.show();
+  };
+  document.getElementById("pmergeCancel").onclick = () => mdlg.hide();
+  document.getElementById("pmergeGo").onclick = async () => {
+    const r = await post(`/people/merge`, { ids: picked(), into: Number(document.getElementById("pmergeKeep").value) });
+    mdlg.hide();
+    notify(`Merged into ${r.into.name}.`, "success");
+    renderPeople();
+  };
+  for (const b of document.querySelectorAll("[data-dmerge],[data-dswap]")) {
+    b.onclick = async () => {
+      const [from, into] = (b.dataset.dmerge || b.dataset.dswap).split(",").map(Number);
+      const r = await post(`/people/merge`, { ids: [from, into], into });
+      notify(`Merged into ${r.into.name}.`, "success");
+      renderPeople();
+    };
+  }
+  for (const b of document.querySelectorAll("[data-dnot]")) {
+    b.onclick = async () => {
+      const [a, bb] = b.dataset.dnot.split(",").map(Number);
+      await post(`/people/distinct`, { a, b: bb });
+      renderPeople();
+    };
+  }
   document.getElementById("pfind").addEventListener("sl-input", (e) => {
     const q = e.target.value.trim().toLowerCase();
     for (const tr of document.querySelectorAll("#prows tr")) tr.hidden = !!q && !tr.dataset.find.includes(q);
