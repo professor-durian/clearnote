@@ -5,6 +5,7 @@
 import { db } from "./db.js";
 import * as config from "./config.js";
 import { isSelf, norm } from "./people.js";
+import { chosenTranscript } from "./transcripts.js";
 
 {
   const have = db.prepare(`PRAGMA table_info(meetings)`).all().map((c) => c.name);
@@ -79,9 +80,14 @@ export function saveInterruptions(meetingId, lines, voiceTurns) {
  * and (when voices were grouped) times they cut in or were cut in on.
  */
 export function meetingDynamics(meetingId) {
-  const m = db.prepare(`SELECT platform, merged_json IS NOT NULL AS enhanced, interruptions_json FROM meetings WHERE id = ?`).get(meetingId);
+  const m = db.prepare(`SELECT platform, interruptions_json FROM meetings WHERE id = ?`).get(meetingId);
   if (!m) return null;
-  let lines = linesOf(meetingId);
+  // Counted from the transcript in use (the fullest one unless you picked
+  // another), so a call with thin captions and Google's full transcript is
+  // measured from Google's.
+  const picked = chosenTranscript(meetingId);
+  let lines = picked.lines || [];
+  m.enhanced = picked.source === "audio";
   // Captions off and several other people: their voices arrive as one
   // unnamed "Speaker". Count them together rather than not at all.
   const me = config.get("displayName");
@@ -139,7 +145,100 @@ export function meetingDynamics(meetingId) {
   }
   if (m.enhanced && !hasMic && confidence !== "low") notes.push("Your microphone wasn't recorded, so your own share may be understated.");
   if (grouped) notes.push("Captions were off, so the other voices on the call are counted together.");
-  return { speakers, totalWords: total, confidence, notes, interruptionsMeasured: !!cuts, fromAudio: !!m.enhanced, grouped };
+  return { speakers, totalWords: total, confidence, notes, interruptionsMeasured: !!cuts, fromAudio: !!m.enhanced, source: picked.source, grouped };
+}
+
+/**
+ * One recurring meeting across its captures: each person's average speaking
+ * share, questions and interruptions over the calls they spoke in. Captures
+ * arrive newest first as [{id, people: [{id, name}]}]. Calls with uncertain
+ * speaker names, or with nothing to count, are left out and counted as such.
+ */
+const THIN_WORDS = 300;
+
+export function seriesDynamics(captures) {
+  // One person, one row: a speaker is matched to the people on that call
+  // first, then to anyone who comes to this meeting, then to a fuller name
+  // seen in another of its transcripts ("Debbie" is "Debbie Merck").
+  const everyone = new Map();
+  for (const c of captures) for (const p of c.people || []) everyone.set(p.id, p);
+  const first = (name) => norm(name).split(" ")[0];
+  const uniqueFirst = (list) => {
+    const m = new Map();
+    for (const p of list) m.set(first(p.name), m.has(first(p.name)) ? null : p);
+    return m;
+  };
+  const allFirsts = uniqueFirst([...everyone.values()]);
+  const by = new Map();
+  let counted = 0;
+  let uncertain = 0;
+  let thin = 0;
+  let cutCalls = 0;
+  let words = 0;
+  for (const c of captures) {
+    const d = meetingDynamics(c.id);
+    if (!d) continue;
+    // A few captured lines say little about who talked how much.
+    if (d.totalWords < THIN_WORDS) {
+      thin++;
+      continue;
+    }
+    if (d.confidence === "low") {
+      uncertain++;
+      continue;
+    }
+    counted++;
+    words += d.totalWords;
+    if (d.interruptionsMeasured) cutCalls++;
+    const firsts = uniqueFirst(c.people || []); // a first name two people share settles nothing
+    for (const sp of d.speakers) {
+      if (sp.speaker === "Everyone else") continue; // voices counted together belong to no one
+      const exact = (list) => list.find((p) => norm(p.name) === norm(sp.speaker));
+      const person = sp.self ? null : exact(c.people || []) || exact([...everyone.values()]) || firsts.get(first(sp.speaker)) || allFirsts.get(first(sp.speaker)) || null;
+      const key = sp.self ? "self" : person ? `p${person.id}` : `n${norm(sp.speaker)}`;
+      const a = by.get(key) || { name: sp.self ? "You" : person?.name || sp.speaker, personId: person?.id ?? null, self: !!sp.self, shares: [], questions: 0, cutIn: 0, wasCutIn: 0, cutCalls: 0 };
+      a.shares.push(sp.share);
+      a.questions += sp.questions;
+      if (sp.cutIn !== null) {
+        a.cutIn += sp.cutIn;
+        a.wasCutIn += sp.wasCutIn;
+        a.cutCalls++;
+      }
+      by.set(key, a);
+    }
+  }
+  if (!counted) return { counted: 0, uncertain, thin, speakers: [] };
+  // A first name alone joins the one fuller name it can belong to.
+  for (const [key, a] of [...by]) {
+    if (a.self || norm(a.name).includes(" ")) continue; // also a People entry that is only a first name
+    const fuller = [...by.entries()].filter(([k, b]) => k !== key && !b.self && norm(b.name).includes(" ") && first(b.name) === norm(a.name));
+    if (fuller.length !== 1) continue;
+    const into = fuller[0][1];
+    into.shares.push(...a.shares);
+    for (const f of ["questions", "cutIn", "wasCutIn", "cutCalls"]) into[f] += a[f];
+    by.delete(key);
+  }
+  const avg = (xs) => xs.reduce((x, y) => x + y, 0) / xs.length;
+  const speakers = [...by.values()]
+    .map((a) => {
+      const half = Math.floor(a.shares.length / 2);
+      return {
+        name: a.name,
+        personId: a.personId,
+        self: a.self,
+        calls: a.shares.length,
+        share: avg(a.shares),
+        // Their part of everything said across the counted calls, absent calls included.
+        overall: a.shares.reduce((x, y) => x + y, 0) / counted,
+        questions: a.questions / a.shares.length,
+        cutIn: a.cutCalls ? a.cutIn / a.cutCalls : null,
+        wasCutIn: a.cutCalls ? a.wasCutIn / a.cutCalls : null,
+        // Newest first: with four or more calls, the newer half against the older half.
+        trend: a.shares.length >= 4 ? { recent: avg(a.shares.slice(0, half)), earlier: avg(a.shares.slice(half)) } : null,
+      };
+    })
+    .sort((x, y) => y.overall - x.overall);
+  return { counted, uncertain, thin, cutCalls, avgWords: Math.round(words / counted), speakers };
 }
 
 /**

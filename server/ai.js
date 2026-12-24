@@ -377,6 +377,69 @@ like [#3] so it can be opened. For counts, dates, lengths and who attended, use
 the facts and capture lines exactly. Summaries and transcripts are automatic and
 contain mishearings. Be brief: a few sentences or a short list.`;
 
+const SeriesSummary = z.object({
+  overview: z.string().describe("Two or three sentences: what this meeting is for and where things stand now"),
+  themes: z.array(z.string()).describe("Three to six topics that keep coming back, one line each, saying how each has moved"),
+  decisions: z
+    .array(z.object({ text: z.string(), capture: z.number().int().nullable().describe("Number of the capture it was made in") }))
+    .describe("Decisions that still stand, newest first, at most ten"),
+  open_items: z
+    .array(
+      z.object({
+        text: z.string(),
+        owner: z.string().nullable().describe("Who has it, as named in the record"),
+        capture: z.number().int().nullable().describe("Number of the capture it was last raised in"),
+      }),
+    )
+    .describe("Next steps and questions still open, most pressing first, at most twelve"),
+  recent: z.string().describe("One or two sentences on what changed over the last few captures"),
+});
+
+const SERIES_SUMMARY_SYSTEM = `You write an overview of one recurring meeting from the record below: a line of
+facts, then each capture (numbered, newest first) with its date, length, people,
+summary and next steps.
+
+Use only the record. Its summaries are automatic and contain mishearings, so
+prefer what several captures agree on. Weigh recent captures most when saying
+where things stand. An item is open when it was raised as a next step or
+question, is not marked [done], and no later capture shows it finished or
+dropped; leave out anything older than about three months that never came up
+again. Give the capture number for each decision and open item. Spell people's
+names as the record's people lists do. Write plainly and specifically: real
+names, figures and dates from the record, no filler.`;
+
+/** An overview across one recurring meeting's captures, from their summaries and next steps. */
+export async function summarizeSeries(context) {
+  const { parsed, usage } = await withFallback("meeting summary", {
+    anthropic: async () => {
+      const response = await client().messages.parse({
+        model: config.get("anthropicModel"),
+        max_tokens: 8000,
+        system: SERIES_SUMMARY_SYSTEM,
+        thinking: { type: "adaptive" },
+        output_config: { effort: "medium", format: zodOutputFormat(SeriesSummary) },
+        messages: [{ role: "user", content: context }],
+      });
+      const fail = (msg) => Object.assign(new Error(msg), { usage: response.usage });
+      if (response.stop_reason === "refusal") throw fail("the model declined to summarize this meeting");
+      if (!response.parsed_output) throw fail("the model returned a summary that did not match the schema");
+      return { parsed: response.parsed_output, usage: response.usage, model: response.model };
+    },
+    openrouter: async () => {
+      const { text, usage, model } = await openRouter({
+        max_tokens: 8000,
+        messages: [
+          { role: "system", content: SERIES_SUMMARY_SYSTEM },
+          { role: "user", content: context },
+        ],
+        response_format: { type: "json_schema", json_schema: { name: "meeting_overview", strict: true, schema: z.toJSONSchema(SeriesSummary) } },
+      });
+      return { parsed: SeriesSummary.parse(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""))), usage, model };
+    },
+  });
+  return { ...parsed, usage };
+}
+
 /** A question about one recurring meeting, over its captures' summaries and matching lines. */
 export async function askSeries(context, question, history = []) {
   return withFallback("question", {

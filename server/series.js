@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { db, CALL_PLATFORMS } from "./db.js";
 import "./gemini.js"; // imported past calls are captures too
+import { seriesDynamics } from "./dynamics.js";
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS series (
@@ -25,6 +26,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS series_merged (from_uid TEXT PRIMARY KEY, in
   const sc = db.prepare(`PRAGMA table_info(series)`).all().map((c) => c.name);
   if (!sc.includes("uid")) db.exec(`ALTER TABLE series ADD COLUMN uid TEXT`);
   if (!sc.includes("name_at")) db.exec(`ALTER TABLE series ADD COLUMN name_at INTEGER NOT NULL DEFAULT 0`);
+  // A summary across the meeting's captures, written when you ask for one.
+  if (!sc.includes("summary_json")) db.exec(`ALTER TABLE series ADD COLUMN summary_json TEXT`);
+  if (!sc.includes("summary_at")) db.exec(`ALTER TABLE series ADD COLUMN summary_at INTEGER`);
   for (const r of db.prepare(`SELECT id FROM series WHERE uid IS NULL`).all()) db.prepare(`UPDATE series SET uid = ? WHERE id = ?`).run(randomUUID(), r.id);
 }
 {
@@ -125,9 +129,30 @@ export function getSeries(id) {
       a.first = Math.min(a.first, r.started_at);
       attend.set(p.id, a);
     }
+  // How often it's held: the usual gap between one capture and the next.
+  const gaps = rows.slice(0, -1).map((r, i) => (r.started_at - rows[i + 1].started_at) / 864e5).filter((g) => g > 0.5).sort((a, b) => a - b);
+  const steps = rows.length
+    ? db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(done = 0), 0) open FROM action_items WHERE meeting_id IN (${rows.map(() => "?").join(",")})`).get(...rows.map((r) => r.id))
+    : { n: 0, open: 0 };
+  let summary = null;
+  if (s.summary_json) {
+    try {
+      summary = { ...JSON.parse(s.summary_json), at: s.summary_at };
+    } catch {
+      summary = null;
+    }
+  }
   return {
     id: s.id,
     name: s.name,
+    summary,
+    newSince: summary ? rows.filter((r) => r.started_at > (summary.through || 0)).length : 0,
+    everyDays: gaps.length >= 2 ? gaps[Math.floor(gaps.length / 2)] : null,
+    minLengthMs: lengths.length ? Math.min(...lengths) : null,
+    maxLengthMs: lengths.length ? Math.max(...lengths) : null,
+    totalMs: lengths.reduce((a, b) => a + b, 0),
+    steps: steps.n,
+    openSteps: steps.open,
     count: rows.length,
     first: rows.at(-1)?.started_at || null,
     last: rows[0]?.started_at || null,
@@ -214,13 +239,40 @@ const day = (t) => new Date(t).toLocaleDateString("en-GB", { weekday: "short", d
  * summary, plus the transcript lines (from these captures only) that match the
  * question's words. Returns { text, captures, excerpts }.
  */
-export function seriesContext(id, question, { maxExcerpts = 60 } = {}) {
+/** Who speaks how much across a meeting's captures. Reads every transcript, so it is asked for separately. */
+export function seriesSpeaking(id) {
+  const s = getSeries(id);
+  return s ? seriesDynamics(s.captures) : null;
+}
+
+/** Keep a summary written across the meeting's captures. `through` is the newest capture it covers. */
+export function saveSeriesSummary(id, summary) {
+  const at = Date.now();
+  db.prepare(`UPDATE series SET summary_json = ?, summary_at = ? WHERE id = ?`).run(JSON.stringify(summary), at, id);
+  return at;
+}
+
+const pct = (x) => `${Math.round(x * 100)}%`;
+
+export function seriesContext(id, question, { maxExcerpts = 60, maxCaptures = 80 } = {}) {
   const s = getSeries(id);
   if (!s) return null;
+  const speaking = seriesDynamics(s.captures);
+  const left = Math.max(0, s.captures.length - maxCaptures);
+  s.captures = s.captures.slice(0, maxCaptures);
   const parts = [
     `Meeting: ${s.name}`,
     `${s.count} captures, ${day(s.first)} to ${day(s.last)}.${s.avgLengthMs ? ` Average length ${Math.round(s.avgLengthMs / 60000)} minutes (from ${s.timed} timed).` : ""}`,
     `Attendance: ${s.people.map((p) => `${p.name} ${p.count}/${s.count}, last ${day(p.last)}`).join("; ") || "not recorded"}`,
+    ...(speaking.counted
+      ? [
+          `Average share of the talking, counted from transcripts of ${speaking.counted} captures: ${speaking.speakers
+            .slice(0, 12)
+            .map((p) => `${p.self ? "the owner" : p.name} ${pct(p.share)} over ${p.calls}`)
+            .join("; ")}`,
+        ]
+      : []),
+    ...(left ? [`Only the newest ${maxCaptures} captures are listed below; ${left} older ones are left out.`] : []),
     "",
     "--- captures, newest first ---",
   ];
@@ -228,7 +280,7 @@ export function seriesContext(id, question, { maxExcerpts = 60 } = {}) {
   s.captures.forEach((c, i) => {
     const row = full.get(c.id);
     const sum = row?.summary_json ? JSON.parse(row.summary_json) : {};
-    const steps = db.prepare(`SELECT text, owner FROM action_items WHERE meeting_id = ?`).all(c.id);
+    const steps = db.prepare(`SELECT text, owner, done FROM action_items WHERE meeting_id = ?`).all(c.id);
     parts.push(
       `[#${i + 1}] ${day(c.started_at)} · "${c.title}"${c.lengthMs ? ` · ${Math.round(c.lengthMs / 60000)} min` : ""} · ${c.people.map((p) => p.name).join(", ") || "people not recorded"}`,
       ...[
@@ -236,7 +288,7 @@ export function seriesContext(id, question, { maxExcerpts = 60 } = {}) {
         sum.tldr,
         sum.key_points?.length && `Key points: ${sum.key_points.join(" | ")}`,
         sum.decisions?.length && `Decisions: ${sum.decisions.join(" | ")}`,
-        steps.length && `Next steps: ${steps.map((a) => `${a.text}${a.owner ? ` (${a.owner})` : ""}`).join(" | ")}`,
+        steps.length && `Next steps: ${steps.map((a) => `${a.text}${a.owner ? ` (${a.owner})` : ""}${a.done ? " [done]" : ""}`).join(" | ")}`,
       ]
         .filter(Boolean)
         .map((l) => `  ${l}`),
@@ -276,11 +328,12 @@ const STOP = new Set("what when where which about there their they them this tha
 
 /** This computer's meetings, in the form that travels: uids, not local ids. */
 export function seriesShared() {
-  const list = db.prepare(`SELECT id, uid, name, name_at, created_at FROM series`).all().map((r) => ({
+  const list = db.prepare(`SELECT id, uid, name, name_at, created_at, summary_json, summary_at FROM series`).all().map((r) => ({
     uid: r.uid,
     name: r.name,
     nameAt: r.name_at,
     createdAt: r.created_at,
+    summary: r.summary_json ? { v: r.summary_json, at: r.summary_at || 0 } : null,
     keys: db.prepare(`SELECT key FROM series_keys WHERE series_id = ? ORDER BY key`).all(r.id).map((k) => k.key),
   }));
   const merged = Object.fromEntries(db.prepare(`SELECT from_uid, into_uid FROM series_merged`).all().map((r) => [r.from_uid, r.into_uid]));
@@ -308,8 +361,10 @@ export function mergeShared(a, b) {
   for (const s of [...(a?.list || []), ...(b?.list || [])]) {
     const uid = follow(merged, s.uid);
     const cur = byUid.get(uid);
-    if (!cur) byUid.set(uid, { uid, name: s.name, nameAt: s.nameAt || 0, createdAt: s.createdAt || 0, keys: [...(s.keys || [])] });
+    if (!cur) byUid.set(uid, { uid, name: s.name, nameAt: s.nameAt || 0, createdAt: s.createdAt || 0, summary: s.summary || null, keys: [...(s.keys || [])] });
     else {
+      // The summary written last is the one both computers show.
+      if (s.summary && (s.summary.at || 0) > (cur.summary?.at || 0)) cur.summary = s.summary;
       if ((s.nameAt || 0) > cur.nameAt) Object.assign(cur, { name: s.name, nameAt: s.nameAt });
       cur.createdAt = Math.min(cur.createdAt || Infinity, s.createdAt || Infinity) || 0;
       cur.keys = [...new Set([...cur.keys, ...(s.keys || [])])];
@@ -362,6 +417,7 @@ export const applyShared = db.transaction((shared) => {
     let id = idOf(s.uid);
     if (!id) id = db.prepare(`INSERT INTO series (name, created_at, uid, name_at) VALUES (?, ?, ?, ?)`).run(s.name, s.createdAt || Date.now(), s.uid, s.nameAt || 0).lastInsertRowid;
     else db.prepare(`UPDATE series SET name = ?, name_at = ?, created_at = MIN(created_at, ?) WHERE id = ?`).run(s.name, s.nameAt || 0, s.createdAt || Date.now(), id);
+    if (s.summary) db.prepare(`UPDATE series SET summary_json = ?, summary_at = ? WHERE id = ? AND COALESCE(summary_at, 0) < ?`).run(s.summary.v, s.summary.at, id, s.summary.at);
     for (const k of s.keys || []) db.prepare(`INSERT INTO series_keys (key, series_id) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET series_id = excluded.series_id`).run(k, id);
   }
   for (const [meetingId, p] of Object.entries(shared.placed || {})) {

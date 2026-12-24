@@ -23,7 +23,7 @@ import { candidateEvents, getEvent, linkMeetingToEvent, upcomingEvents } from ".
 import { pickMatch, shouldAdoptTitle, reconcileParticipants } from "./matching.js";
 import * as google from "./google.js";
 import * as drive from "./drive.js";
-import { analyzeMeeting, askMeeting, askSeries, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
+import { analyzeMeeting, askMeeting, askSeries, summarizeSeries, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
 import * as series from "./series.js";
 import * as config from "./config.js";
 import { listDirs, makeDir } from "./folders.js";
@@ -358,6 +358,40 @@ app.get(
     const s = series.getSeries(Number(req.params.id));
     if (!s) return res.status(404).json({ error: "No such meeting." });
     res.json({ ...s, aiConfigured: aiConfigured() });
+  }),
+);
+// Who speaks how much across the meeting's captures. Reads every transcript, so the page asks for it after it has drawn.
+app.get(
+  "/api/series/:id/speaking",
+  wrap((req, res) => {
+    const d = series.seriesSpeaking(Number(req.params.id));
+    if (!d) return res.status(404).json({ error: "No such meeting." });
+    res.json(d);
+  }),
+);
+// Write (or rewrite) the summary across this meeting's captures. Uses AI credits, so only when asked.
+app.post(
+  "/api/series/:id/summary",
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!aiConfigured()) return res.status(400).json({ error: "Add an AI key in Settings › AI summaries to write a summary." });
+    const ctx = series.seriesContext(id, "");
+    if (!ctx) return res.status(404).json({ error: "No such meeting." });
+    const withNotes = ctx.captures.length - (ctx.text.match(/\(no summary\)/g) || []).length;
+    if (!withNotes) return res.status(400).json({ error: "None of these captures has a summary yet, so there is nothing to write from." });
+    const { usage, ...out } = await summarizeSeries(ctx.text);
+    // Capture numbers shift as new captures arrive, so keep what each one pointed at.
+    const at = (n) => (n && ctx.captures[n - 1] ? { id: ctx.captures[n - 1].id, started_at: ctx.captures[n - 1].started_at } : null);
+    series.saveSeriesSummary(id, {
+      overview: out.overview,
+      themes: out.themes,
+      decisions: out.decisions.map((d) => ({ text: d.text, from: at(d.capture) })),
+      open_items: out.open_items.map((d) => ({ text: d.text, owner: d.owner, from: at(d.capture) })),
+      recent: out.recent,
+      captures: ctx.captures.length,
+      through: ctx.captures[0]?.started_at || 0,
+    });
+    res.json({ ...series.getSeries(id), aiConfigured: true });
   }),
 );
 app.patch(

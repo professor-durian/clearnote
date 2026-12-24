@@ -708,7 +708,9 @@ function talkPanel(m) {
         ? "Counted from the audio transcript and the voices."
         : d.fromAudio
           ? "Counted from the audio transcript."
-          : "Counted from the captions. Interruptions need recorded audio.";
+          : d.source === "google"
+            ? "Counted from Google Meet's transcript. Interruptions need recorded audio."
+            : "Counted from the captions. Interruptions need recorded audio.";
   return `<section class="panel">
     <h2>Who spoke</h2>
     ${d.speakers
@@ -1062,6 +1064,88 @@ async function renderSeriesList() {
   });
 }
 
+// "about weekly" from the usual number of days between one capture and the next.
+function everyText(days) {
+  if (!days) return "";
+  const d = Math.round(days);
+  const t = days < 1.5 ? "daily" : d >= 6 && d <= 8 ? "weekly" : d >= 13 && d <= 15 ? "every two weeks" : d >= 27 && d <= 32 ? "monthly" : `every ${d} days`;
+  return ` · about ${t}`;
+}
+
+const shortDay = (t) => new Date(t).toLocaleDateString([], { day: "numeric", month: "short", year: "2-digit" });
+const fromLink = (f) => (f ? ` <a class="muted small" href="#/m/${esc(f.id)}" title="Open the capture">${shortDay(f.started_at)}</a>` : "");
+
+/** The summary across a meeting's captures, or the offer to write one. */
+function seriesSummaryHtml(s) {
+  const sum = s.summary;
+  const cost = "It is written from each capture's own summary and next steps, and uses your AI credits.";
+  if (!sum)
+    return `<h2 style="margin:0">Summary</h2>
+      <p class="muted small" style="margin:0">No summary across these ${s.count} captures yet. ${cost}</p>
+      ${
+        s.aiConfigured
+          ? `<div><sl-button id="ssumgo" variant="primary">Write a summary</sl-button></div>`
+          : `<p class="muted small" style="margin:0">Add an AI key in <a href="#/settings/ai">Settings › AI summaries</a> first.</p>`
+      }`;
+  const list = (title, items) => (items?.length ? `<h3 style="margin:6px 0 0">${title}</h3><ul style="margin:0;padding-left:18px">${items.join("")}</ul>` : "");
+  return `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Summary</h2>
+      ${s.aiConfigured ? `<sl-button id="ssumgo" size="small" title="${esc(cost)}">Rewrite</sl-button>` : ""}</div>
+    <p style="margin:0">${esc(sum.overview)}</p>
+    ${sum.recent ? `<p style="margin:0"><b>Lately:</b> ${esc(sum.recent)}</p>` : ""}
+    ${list("Keeps coming up", (sum.themes || []).map((t) => `<li>${esc(t)}</li>`))}
+    ${list("Still open", (sum.open_items || []).map((o) => `<li>${esc(o.text)}${o.owner ? ` <span class="muted">(${esc(o.owner)})</span>` : ""}${fromLink(o.from)}</li>`))}
+    ${list("Decisions", (sum.decisions || []).map((d) => `<li>${esc(d.text)}${fromLink(d.from)}</li>`))}
+    <p class="muted small" style="margin:6px 0 0">Written by ClearNote ${when(sum.at)}, from the summaries of ${sum.captures} capture${sum.captures === 1 ? "" : "s"}.${
+      s.newSince ? ` <b>${s.newSince} newer capture${s.newSince === 1 ? " is" : "s are"} not in it.</b>` : ""
+    }</p>`;
+}
+
+function wireSeriesSummary(s) {
+  const b = document.getElementById("ssumgo");
+  if (!b) return;
+  b.onclick = async () => {
+    b.loading = true;
+    try {
+      const next = await api(`/series/${s.id}/summary`, { method: "POST" });
+      Object.assign(s, next);
+      document.getElementById("ssum").innerHTML = seriesSummaryHtml(s);
+      wireSeriesSummary(s);
+    } catch (err) {
+      notify(err.message, "danger");
+      b.loading = false;
+    }
+  };
+}
+
+/** Each person's average part of the talking across a meeting's captures. */
+function seriesSpeakingHtml(d, s) {
+  const out = [d.thin && `${d.thin} with too little captured`, d.uncertain && `${d.uncertain} with uncertain speaker names`].filter(Boolean);
+  if (!d.counted)
+    return `<p class="muted small" style="margin:0">Nothing to count yet: speaking time needs a transcript with speaker names.${out.length ? ` Left out: ${out.join(", ")}.` : ""}</p>`;
+  const pc = (x) => `${Math.round(x * 100)}%`;
+  const cuts = d.cutCalls > 0;
+  const trend = (t) => {
+    if (!t || Math.abs(t.recent - t.earlier) < 0.03) return "";
+    return `<div class="muted small">${t.recent > t.earlier ? "more" : "less"} lately: ${pc(t.earlier)} to ${pc(t.recent)}</div>`;
+  };
+  return `<table class="plain small" style="width:100%">
+      <thead><tr><th style="text-align:left">Person</th><th style="text-align:right" title="Average part of the words said, over the calls they spoke in">Share</th>
+        <th style="text-align:right" title="Calls they spoke in">Calls</th><th style="text-align:right" title="Questions asked per call">Questions</th>
+        ${cuts ? `<th style="text-align:right" title="Times per call they started talking over someone">Cut in</th>` : ""}</tr></thead>
+      <tbody>${d.speakers
+        .map(
+          (p) => `<tr><td>${p.personId ? `<a href="#/people/${p.personId}">${esc(p.name)}</a>` : esc(p.name)}${trend(p.trend)}</td>
+            <td style="text-align:right">${pc(p.share)}</td><td style="text-align:right">${p.calls}</td>
+            <td style="text-align:right">${p.questions >= 10 ? Math.round(p.questions) : p.questions.toFixed(1)}</td>
+            ${cuts ? `<td style="text-align:right">${p.cutIn === null ? `<span class="muted">–</span>` : p.cutIn.toFixed(1)}</td>` : ""}</tr>`,
+        )
+        .join("")}</tbody>
+    </table>
+    <p class="muted small" style="margin:6px 0 0">Averages over ${d.counted} of ${s.count} captures, counted from the transcript each one uses; about ${d.avgWords.toLocaleString()} words a call.
+      ${out.length ? `Left out: ${out.join(", ")}; the rest have no transcript.` : d.counted < s.count ? "The rest have no transcript." : ""}
+      ${cuts ? `Cut-ins come from the ${d.cutCalls} with recorded audio.` : "Interruptions need recorded audio."}</p>`;
+}
+
 async function renderSeries(id) {
   view.innerHTML = loading("Loading meeting…");
   const [s, all] = await Promise.all([api(`/series/${id}`), api("/series")]);
@@ -1071,7 +1155,7 @@ async function renderSeries(id) {
     <div class="mhead">
       <div style="flex:1 1 320px">
         <input class="title" id="sname" value="${esc(s.name)}" aria-label="Meeting name" style="width:100%" />
-        <p class="sub" style="margin:4px 0 0">Held ${s.count} times, ${dayOf(s.first)} to ${dayOf(s.last)}${s.avgLengthMs ? ` · usually ${mins(s.avgLengthMs)}${s.timed < s.count ? ` (from the ${s.timed} with a known length)` : ""}` : ""}</p>
+        <p class="sub" style="margin:4px 0 0">Held ${s.count} times, ${dayOf(s.first)} to ${dayOf(s.last)}${everyText(s.everyDays)}${s.avgLengthMs ? ` · usually ${mins(s.avgLengthMs)}${s.timed > 1 && s.maxLengthMs - s.minLengthMs > 5 * 60000 ? `, from ${mins(s.minLengthMs)} to ${mins(s.maxLengthMs)}` : ""}${s.timed < s.count ? ` (from the ${s.timed} with a known length)` : ""}` : ""}</p>
         ${s.titles.length > 1 ? `<p class="muted small" style="margin:4px 0 0">Captured under: ${s.titles.map(esc).join(" · ")}</p>` : ""}
       </div>
       <div class="row">
@@ -1081,6 +1165,7 @@ async function renderSeries(id) {
 
     <div class="grid">
       <div class="stack">
+        <section class="panel stack" id="ssum">${seriesSummaryHtml(s)}</section>
         <section class="panel stack" id="chat">
           <h2 style="margin:0">Ask about this meeting</h2>
           <p class="muted small" style="margin:0">Answered from these ${s.count} captures only: their dates, people, summaries and the transcript lines that match your question. Each question uses your AI credits.</p>
@@ -1133,6 +1218,10 @@ async function renderSeries(id) {
               : `<p class="muted small" style="margin:0">No people recorded on these captures.</p>`
           }
         </section>
+        <section class="panel" id="sspeak">
+          <h2>Who speaks</h2>
+          <p class="muted small" style="margin:0">Counting…</p>
+        </section>
       </aside>
     </div>
 
@@ -1145,6 +1234,15 @@ async function renderSeries(id) {
       <sl-button slot="footer" id="smergeCancel">Cancel</sl-button>
       <sl-button slot="footer" variant="primary" id="smergeGo">Merge</sl-button>
     </sl-dialog>`;
+
+  wireSeriesSummary(s);
+  // Reads every transcript, so it fills in after the page has drawn.
+  api(`/series/${s.id}/speaking`)
+    .then((d) => {
+      const box = document.getElementById("sspeak");
+      if (box) box.innerHTML = `<h2>Who speaks</h2>${seriesSpeakingHtml(d, s)}`;
+    })
+    .catch(() => {});
 
   const name = document.getElementById("sname");
   name.onchange = async () => {

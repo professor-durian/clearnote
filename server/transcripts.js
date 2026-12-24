@@ -6,6 +6,7 @@
 //   google    Google Meet's own transcript, from its notes Doc
 import { db } from "./db.js";
 import "./audio.js"; // the merged-transcript columns on meetings
+import "./gemini.js"; // the Google Meet notes columns and table
 
 export const TRANSCRIPTS = ["audio", "captions", "google"];
 export const TRANSCRIPT_LABEL = { audio: "From audio", captions: "From captions", google: "From Google Meet" };
