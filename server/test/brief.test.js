@@ -208,3 +208,21 @@ test("a capture exports as Markdown, with or without its transcript", () => {
   assert.match(filenameFor(m, "md"), /^\d{4}-\d{2}-\d{2}-Weekly-sync\.md$/);
   assert.match(filenameFor(m), /\.txt$/);
 });
+
+test("a call you hide stays off the list, one call or the whole meeting", async () => {
+  const { upcomingBriefs, hideBrief, unhideBriefs } = await import("../brief.js");
+  const before = upcomingBriefs({ days: 31 });
+  assert.ok(before.length, "the earlier tests left an upcoming call");
+  hideBrief({ eventId: before[0].id });
+  assert.ok(!upcomingBriefs({ days: 31 }).some((b) => b.id === before[0].id));
+  assert.equal(upcomingBriefs({ days: 31, includeHidden: true }).find((b) => b.id === before[0].id).hidden, true);
+  unhideBriefs();
+  assert.equal(upcomingBriefs({ days: 31 }).length, before.length);
+  const s = before.find((b) => b.series);
+  if (s) {
+    hideBrief({ seriesId: s.series.id });
+    assert.ok(!upcomingBriefs({ days: 31 }).some((b) => b.series?.id === s.series.id));
+    unhideBriefs();
+  }
+  assert.throws(() => hideBrief({}));
+});

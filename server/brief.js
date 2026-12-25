@@ -152,8 +152,30 @@ export function briefFor(eventId, { grouped = false } = {}) {
   return { ...brief, markdown: briefMarkdown(brief) };
 }
 
-/** Calls coming up (or under way), soonest first, each with what a list needs to say about its brief. */
-export function upcomingBriefs({ now = Date.now(), days = 7, max = 12 } = {}) {
+// Calls you took off the Coming up list: one call ("event:<id>") or every call
+// of a recurring meeting ("series:<id>"). Kept on this computer.
+db.exec(`CREATE TABLE IF NOT EXISTS brief_hidden (key TEXT PRIMARY KEY, at INTEGER NOT NULL)`);
+
+export function hideBrief({ eventId, seriesId } = {}) {
+  const key = seriesId ? `series:${Number(seriesId)}` : eventId ? `event:${eventId}` : null;
+  if (!key) throw Object.assign(new Error("Say which call to hide."), { status: 400 });
+  db.prepare(`INSERT OR REPLACE INTO brief_hidden (key, at) VALUES (?, ?)`).run(key, Date.now());
+  // Old one-call entries are no use once the call is long past.
+  db.prepare(`DELETE FROM brief_hidden WHERE key LIKE 'event:%' AND at < ?`).run(Date.now() - 60 * 864e5);
+  return { ok: true };
+}
+export function unhideBriefs() {
+  db.prepare(`DELETE FROM brief_hidden`).run();
+  return { ok: true };
+}
+
+/**
+ * Calls coming up (or under way), soonest first, each with what a list needs
+ * to say about its brief. Ones you hid are left out, or flagged with
+ * `includeHidden`.
+ */
+export function upcomingBriefs({ now = Date.now(), days = 7, max = 12, includeHidden = false } = {}) {
+  const hiddenKeys = new Set(db.prepare(`SELECT key FROM brief_hidden`).all().map((r) => r.key));
   const rows = db
     .prepare(`SELECT id FROM calendar_events WHERE end_at > ? AND start_at < ? AND status != 'cancelled' ORDER BY start_at LIMIT 60`)
     .all(now, now + days * 864e5);
@@ -163,7 +185,10 @@ export function upcomingBriefs({ now = Date.now(), days = 7, max = 12 } = {}) {
     const e = getEvent(r.id);
     if (!isCallEvent(e) || declined(e)) continue;
     const b = briefFor(r.id, { grouped: true });
+    const hidden = hiddenKeys.has(`event:${r.id}`) || (b.series ? hiddenKeys.has(`series:${b.series.id}`) : false);
+    if (hidden && !includeHidden) continue;
     out.push({
+      ...(includeHidden ? { hidden } : {}),
       id: b.event.id,
       title: b.event.title,
       start_at: b.event.start_at,

@@ -28,7 +28,7 @@ import * as google from "./google.js";
 import * as drive from "./drive.js";
 import { analyzeMeeting, askMeeting, askSeries, summarizeSeries, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
 import * as series from "./series.js";
-import { briefFor, upcomingBriefs } from "./brief.js";
+import { briefFor, upcomingBriefs, hideBrief, unhideBriefs } from "./brief.js";
 import * as config from "./config.js";
 import { listDirs, makeDir } from "./folders.js";
 import { usageReport, meetingUsage } from "./usage.js";
@@ -704,7 +704,22 @@ app.post(
 app.get("/api/calendar/upcoming", wrap((_req, res) => res.json(upcomingEvents(12))));
 
 // Before a call: last time, what is still open, who is coming. Made from saved data, no AI call.
-app.get("/api/briefs", wrap((req, res) => res.json(upcomingBriefs({ days: Math.min(Number(req.query.days) || 7, 31) }))));
+// The calendar is read again when the list is asked for and the last read is
+// over ten minutes old, so a call cancelled since then drops off. The list
+// doesn't wait more than three seconds for it.
+let briefsSyncAt = 0;
+app.get(
+  "/api/briefs",
+  wrap(async (req, res) => {
+    if (google.connectionStatus().connected && Date.now() - briefsSyncAt > 10 * 60_000 && !process.env.NODE_TEST_CONTEXT) {
+      briefsSyncAt = Date.now();
+      await Promise.race([google.syncEvents().catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))]);
+    }
+    res.json(upcomingBriefs({ days: Math.min(Number(req.query.days) || 7, 31), includeHidden: req.query.hidden === "1" }));
+  }),
+);
+app.post("/api/briefs/hide", ownOrigin, wrap((req, res) => res.json(hideBrief(req.body || {}))));
+app.post("/api/briefs/unhide", ownOrigin, wrap((_req, res) => res.json(unhideBriefs())));
 app.get(
   "/api/briefs/:eventId",
   wrap((req, res) => {

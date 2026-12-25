@@ -284,6 +284,7 @@ export async function syncEvents({ daysBack = 2, daysForward = 7 } = {}) {
 
   let fetched = 0;
   for (const calendarId of calendars) {
+    const seen = new Set();
     let pageToken;
     do {
       const page = await api(`/calendars/${encodeURIComponent(calendarId)}/events`, {
@@ -295,9 +296,16 @@ export async function syncEvents({ daysBack = 2, daysForward = 7 } = {}) {
         ...(pageToken ? { pageToken } : {}),
       });
       storeEvents(page.items || [], calendarId);
+      for (const ev of page.items || []) seen.add(ev.id);
       fetched += (page.items || []).length;
       pageToken = page.nextPageToken;
     } while (pageToken);
+    // Google leaves a cancelled or deleted event out of the list. One we hold
+    // that hasn't started yet and didn't come back is no longer on.
+    const held = db
+      .prepare(`SELECT id FROM calendar_events WHERE calendar_id = ? AND start_at > ? AND start_at < ? AND status != 'cancelled'`)
+      .all(calendarId, Date.now(), Date.parse(timeMax));
+    for (const { id } of held) if (!seen.has(id)) db.prepare(`UPDATE calendar_events SET status = 'cancelled' WHERE id = ?`).run(id);
   }
 
   // Events from calendars you have since unticked are dropped.

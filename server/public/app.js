@@ -434,8 +434,12 @@ const briefHint = (b) =>
     : [b.lastAt ? `last held ${new Date(b.lastAt).toLocaleDateString([], { day: "numeric", month: "short" })}` : "", b.openSteps ? `${b.openSteps} open next step${b.openSteps === 1 ? "" : "s"}` : "no open next steps"].filter(Boolean).join(" · ");
 
 /** Calls coming up, each a link to its brief. Nothing at all when the calendar has none. */
-function comingUpHtml(coming) {
-  if (!coming?.length) return "";
+function comingUpHtml(all) {
+  const coming = (all || []).filter((b) => !b.hidden);
+  const hidden = (all || []).length - coming.length;
+  if (!coming.length && !hidden) return "";
+  // With everything hidden, one quiet line is left so it can be undone.
+  if (!coming.length) return `<p class="muted small" style="margin:0 0 14px">${hidden} upcoming call${hidden === 1 ? "" : "s"} hidden · <a href="#" data-unhide-briefs>Show</a></p>`;
   return `<section class="panel" style="margin-bottom:18px">
     <h2 style="margin:0 0 8px">Coming up</h2>
     ${coming
@@ -446,11 +450,31 @@ function comingUpHtml(coming) {
           <a href="${briefHref(b.id)}" style="flex:0 1 auto"><b>${esc(b.title)}</b></a>
           <span class="muted small" style="flex:1 1 200px">${esc(briefHint(b))}</span>
           <a href="${briefHref(b.id)}" class="small">Brief</a>
+          <a href="#" class="small muted" data-hide-brief="${esc(b.id)}" title="Take this call off the list">Hide</a>
+          ${b.series ? `<a href="#" class="small muted" data-hide-series="${b.series.id}" title="Never list calls of ${esc(b.series.name)} here">Always hide</a>` : ""}
         </div>`,
       )
       .join("")}
+    ${hidden ? `<p class="muted small" style="margin:8px 0 0">${hidden} hidden · <a href="#" data-unhide-briefs>Show</a></p>` : ""}
   </section>`;
 }
+
+// Hide and Show on the Coming up list. The list is redrawn from the answer.
+document.addEventListener("click", async (e) => {
+  const a = e.target.closest?.("[data-hide-brief], [data-hide-series], [data-unhide-briefs]");
+  if (!a) return;
+  e.preventDefault();
+  try {
+    if (a.dataset.unhideBriefs !== undefined) await api("/briefs/unhide", { method: "POST", body: "{}" });
+    else await api("/briefs/hide", { method: "POST", body: JSON.stringify(a.dataset.hideSeries ? { seriesId: Number(a.dataset.hideSeries) } : { eventId: a.dataset.hideBrief }) });
+    comingUp.list = await api("/briefs?days=7&hidden=1");
+    comingUp.at = Date.now();
+    const box = document.getElementById("comingup");
+    if (box) box.innerHTML = comingUpHtml(comingUp.list);
+  } catch (err) {
+    notify(err.message, "danger");
+  }
+});
 
 /** Notes text whose [mm:ss] times open another capture's transcript at that line. */
 const citedTo = (text, meetingId) =>
@@ -583,7 +607,7 @@ async function renderList({ q, tag: tagName, person } = {}) {
   const showComing = !(q || tagName || person);
   if (showComing && Date.now() - comingUp.at > 60_000) {
     comingUp.at = Date.now();
-    api("/briefs?days=7")
+    api("/briefs?days=7&hidden=1")
       .then((list) => {
         comingUp.list = list;
         const box = document.getElementById("comingup");
