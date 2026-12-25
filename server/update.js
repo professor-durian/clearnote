@@ -104,9 +104,34 @@ export async function applyUpdate() {
   }
 }
 
+/**
+ * Whether a waiting update should install itself now. Not while a call is
+ * being captured or worked on (the restart would cut it off), and never over
+ * this computer's own changes to ClearNote's files.
+ */
+export function shouldInstall(s, { auto, busy }) {
+  if (!auto || !s.behind || s.error || s.applying) return false;
+  if (s.dirty) return false;
+  return !busy;
+}
+
 let timer = null;
-export function startUpdateChecks(everyMs = 6 * 60 * 60 * 1000) {
+/**
+ * Look for a new version every hour. With `auto()` true it installs itself the
+ * first time nothing is going on, so a computer you rarely open stays current.
+ */
+export function startUpdateChecks({ everyMs = 60 * 60 * 1000, auto = () => false, busy = () => false } = {}) {
   clearInterval(timer);
-  setTimeout(() => checkForUpdate().catch(() => {}), 30_000);
-  timer = setInterval(() => checkForUpdate().catch(() => {}), everyMs);
+  const round = async () => {
+    const s = await checkForUpdate();
+    if (!shouldInstall(s, { auto: auto(), busy: busy() })) {
+      if (s.behind && auto() && !s.dirty && busy()) console.log(`[clearnote] update waiting (${s.behind} change${s.behind === 1 ? "" : "s"}): a call is in progress, trying again within the hour`);
+      return;
+    }
+    console.log(`[clearnote] installing an update by itself (${s.behind} change${s.behind === 1 ? "" : "s"}): ${s.changes[0] || ""}`);
+    const r = await applyUpdate();
+    if (!r.ok) console.warn(`[clearnote] the update did not install: ${r.error}`);
+  };
+  setTimeout(() => round().catch(() => {}), 30_000);
+  timer = setInterval(() => round().catch(() => {}), everyMs);
 }

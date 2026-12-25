@@ -109,6 +109,13 @@
         "mac": "Alt+Shift+R"
       },
       "description": "Start or stop recording the meeting's audio"
+    },
+    "mark-moment": {
+      "suggested_key": {
+        "default": "Alt+Shift+M",
+        "mac": "Alt+Shift+M"
+      },
+      "description": "Mark this moment of the call as important"
     }
   }
 }

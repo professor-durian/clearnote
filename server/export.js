@@ -81,6 +81,7 @@ export function toText(meeting) {
     ),
   );
   out.push(...section("Open questions", (s.open_questions || []).map((q) => `- ${q}`)));
+  out.push(...section("My notes", (meeting.myNotes || []).map((n) => `- ${n.atMs != null ? `[${clock(n.atMs)}] ` : ""}${n.text || "Marked this moment"}`)));
   out.push(
     ...section(
       "Insights",
@@ -144,6 +145,7 @@ export function toMarkdown(meeting, { transcript = true } = {}) {
     (meeting.earlierSteps || []).map((a) => `- **${stepStatus(a.followup)}:** ${a.owner ? `${a.owner}: ` : ""}${a.text}${a.followup.note ? `. ${a.followup.note}` : ""}${a.followup.at ? ` [${a.followup.at}]` : ""}`),
   );
   part("Open questions", bullets(s.open_questions));
+  part("My notes", (meeting.myNotes || []).map((n) => `- ${n.atMs != null ? `[${clock(n.atMs)}] ` : ""}${n.text || "Marked this moment"}`));
   if (s.next_meeting) part("Next meeting", [s.next_meeting]);
   if (s.follow_up?.body) part("Follow-up email", [...(s.follow_up.subject ? [`**Subject:** ${s.follow_up.subject}`, ""] : []), s.follow_up.body]);
   if (s.notice) out.push("", `_${s.notice}_`);

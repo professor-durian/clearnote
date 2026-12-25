@@ -45,6 +45,7 @@ CREATE INDEX IF NOT EXISTS meeting_people_person ON meeting_people(person_id);
     ["company", "TEXT"],
     ["notes", "TEXT"],
     ["profile_at", "INTEGER"], // when the three above last changed (for sync)
+    ["manual", "INTEGER"], // added by hand: listed even before a first call together
   ]) {
     if (!have.includes(c)) db.exec(`ALTER TABLE people ADD COLUMN ${c} ${def}`);
   }
@@ -113,6 +114,16 @@ export function resolvePerson(name, email) {
   }
   if (n) addAlias.run(n, p.id);
   return p;
+}
+
+/** Add someone by hand, before any call with them. With an address already known, that person is updated. */
+export function addPerson({ name, email, role, company, notes } = {}) {
+  const n = String(name || "").trim();
+  if (!n) throw Object.assign(new Error("Give the person's name."), { status: 400 });
+  const p = resolvePerson(n, email || null);
+  db.prepare(`UPDATE people SET manual = 1 WHERE id = ?`).run(p.id);
+  updatePerson(p.id, { role, company, notes });
+  return getPerson(p.id);
 }
 
 /** Recompute who was in one meeting. Safe to repeat. */
@@ -184,13 +195,15 @@ export function listPeople({ q = "", sort = "meetings", includeHidden = false } 
   const rows = db
     .prepare(
       `SELECT p.id, p.name, p.email, p.hidden, p.role, p.company,
-              COUNT(mp.meeting_id) meetings, SUM(mp.spoke) spoke,
+              COUNT(m.id) meetings, COALESCE(SUM(CASE WHEN m.id IS NOT NULL THEN mp.spoke END), 0) spoke,
               MAX(m.started_at) last_met, MIN(m.started_at) first_met
          FROM people p
-         JOIN meeting_people mp ON mp.person_id = p.id
-         JOIN meetings m ON m.id = mp.meeting_id
-        WHERE (? OR p.hidden = 0) AND m.platform IN ('google_meet', 'zoom', 'teams')
-        GROUP BY p.id`,
+         LEFT JOIN meeting_people mp ON mp.person_id = p.id
+         LEFT JOIN meetings m ON m.id = mp.meeting_id AND m.platform IN ('google_meet', 'zoom', 'teams')
+        WHERE (? OR p.hidden = 0)
+        GROUP BY p.id
+        -- Someone you added by hand is listed before any call together.
+       HAVING COUNT(m.id) > 0 OR p.manual = 1`,
     )
     .all(includeHidden ? 1 : 0);
   const needle = norm(q);

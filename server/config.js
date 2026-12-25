@@ -28,6 +28,7 @@ export const FIELDS = {
   otherEmails: { default: "" },
   otherNames: { default: "" }, // more names you appear under in calls (a phone number, a nickname), comma-separated // more of your own addresses, comma-separated: you, not an attendee
   showActionItems: { default: true }, // "Action items" in the dashboard's top menu
+  autoUpdate: { default: true }, // install a new version by itself when no call is in progress
   autoCapture: { default: true },
   hideCaptions: { default: true },
   recordMic: { default: true },

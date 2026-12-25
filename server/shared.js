@@ -10,6 +10,7 @@ import { db } from "./db.js";
 import * as config from "./config.js";
 import { seriesShared, mergeShared, applyShared } from "./series.js";
 import { peopleShared, mergePeopleShared, applyPeopleShared } from "./people.js";
+import { glossaryShared, mergeGlossaryShared, applyGlossaryShared } from "./glossary.js";
 
 db.exec(`CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)`);
 export const kvGet = (k) => db.prepare(`SELECT value FROM kv WHERE key = ?`).get(k)?.value ?? null;
@@ -39,7 +40,7 @@ export function localShared({ seed = [] } = {}) {
   }
   const settings = {};
   for (const k of sharedKeys()) settings[k] = { v: config.get(k), at: s[k] || 0 };
-  return { settings, series: seriesShared(), people: peopleShared() };
+  return { settings, series: seriesShared(), people: peopleShared(), glossary: glossaryShared() };
 }
 
 /** Combine this computer's side with the shared file. Later change wins, setting by setting. */
@@ -52,7 +53,12 @@ export function mergeDocs(local, remote) {
     // Equal times can only be the same change seen twice.
     settings[k] = !l ? r : !r ? l : (r.at || 0) >= (l.at || 0) ? r : l;
   }
-  return { settings, series: mergeShared(local.series, remote?.series), people: mergePeopleShared(local.people, remote?.people) };
+  return {
+    settings,
+    series: mergeShared(local.series, remote?.series),
+    people: mergePeopleShared(local.people, remote?.people),
+    glossary: mergeGlossaryShared(local.glossary, remote?.glossary),
+  };
 }
 
 /** Bring this computer in line with the combined result. Returns the settings that changed here. */
@@ -69,5 +75,6 @@ export function applyDoc(doc) {
   saveStamps(s);
   applyShared(doc.series || {});
   applyPeopleShared(doc.people || []);
+  applyGlossaryShared(doc.glossary || []);
   return Object.keys(patch);
 }

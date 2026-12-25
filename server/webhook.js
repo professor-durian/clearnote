@@ -118,6 +118,8 @@ export function meetingPayload(id) {
     actionItems: m.actionItems.map((x) => ({ text: x.text, owner: x.owner, due: x.due, priority: x.priority, done: !!x.done })),
     // What this call said about next steps from earlier calls of the same meeting.
     earlierSteps: (m.earlierSteps || []).map((x) => ({ text: x.text, owner: x.owner, status: x.followup.status, note: x.followup.note, done: !!x.done, fromMeetingId: x.meeting_id })),
+    // Your own notes from during the call. Left out when there are none, so a capture without any is not sent again.
+    ...(m.myNotes?.length ? { myNotes: m.myNotes.map((n) => ({ atMs: n.atMs, text: n.text || null })) } : {}),
     people: [
       ...m.spoke.map((p) => person(p.name || p.speaker, p.email, true)),
       ...m.silentInvitees.map((p) => person(p.name, p.email, false)),

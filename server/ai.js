@@ -379,7 +379,19 @@ The follow-up email:
   a short list, in the language and vocabulary of the call, nothing that was
   not said. No greeting by name, no signature, no brackets to fill in.
 - Null when there is nothing to send: no decisions and no next steps, or nobody
-  else was on the call.`;
+  else was on the call.
+
+The recorder's own notes (when the context lists any):
+- They were typed privately during the call, each at the time shown. A bare
+  "marked" is a moment the recorder flagged as important without writing why.
+- They show what mattered to the recorder. Read the transcript around each one
+  (what a note reacts to was usually said in the minute before it) and make
+  sure the summary covers it, as a key point, a decision, a proposal, an open
+  question or a next step, whichever it is.
+- A note is not something said on the call. Never quote one, never mention
+  that notes exist, never cite one as a source, and keep its wording out of
+  the follow-up email. A note that asks for something ("chase this") can make
+  a next step for the recorder only when the call itself supports it.`;
 
 const clockOf = (ms) => {
   const t = Math.max(0, Math.round(ms / 1000));
@@ -423,7 +435,7 @@ export function header(meeting, segments, context = {}) {
   const mins = meeting.ended_at
     ? Math.round((meeting.ended_at - meeting.started_at) / 60000)
     : null;
-  const { event, attendees = [], profiles = [], present = null, absent = [], earlier = [] } = context;
+  const { event, attendees = [], profiles = [], present = null, absent = [], earlier = [], notes = [], glossary = [] } = context;
   // Who was actually there, with how much each said: a summary that knows who
   // led the call doesn't have to call them "the organiser".
   const there = present?.length
@@ -463,6 +475,16 @@ export function header(meeting, segments, context = {}) {
     earlier.length
       ? `Next steps still open from earlier calls of this same meeting, newest first:\n${earlier
           .map((e, i) => `E${i + 1} (${e.day}) ${e.owner ? `${e.owner}: ` : ""}${e.text}${e.due ? ` (due ${e.due})` : ""}${e.note ? ` [last heard: ${e.note}]` : ""}`)
+          .join("\n")}`
+      : null,
+    glossary.length
+      ? `Glossary for this call (the reader's own spellings and what the terms mean: use these spellings, and the meanings as background; say nothing a meaning adds that the call did not):\n${glossary
+          .map((g) => `- ${g.term}${g.note ? `: ${g.note}` : ""}`)
+          .join("\n")}`
+      : null,
+    notes.length
+      ? `The recorder's own private notes from during the call:\n${notes
+          .map((n) => `${n.atMs != null ? `[${clockOf(n.atMs)}] ` : ""}${n.text || "marked"}`)
           .join("\n")}`
       : null,
     `Transcript lines: ${segments.length}`,
@@ -711,6 +733,99 @@ export async function whoIsSpeaking(context, meetingId = null) {
     meetingId,
   );
   return { ...parsed, usage };
+}
+
+// ------------------------------------------------------------------ glossary check
+// A small, cheap job: the newest Haiku does it, never the model chosen for
+// summaries. No version is written here: it is read from Anthropic's list.
+
+async function cheapAnthropicModel() {
+  const ids = (await cachedModels("anthropic"))
+    .filter((m) => /^claude-haiku-/.test(m.id) && m.structured !== false)
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) || b.id.localeCompare(a.id, undefined, { numeric: true }))
+    .map((m) => m.id);
+  if (!ids.length) throw new Error("Anthropic's list of models has no Haiku on it");
+  return ids[0];
+}
+const OPENROUTER_NEWEST_HAIKU = "~anthropic/claude-haiku-latest";
+
+const GLOSSARY_SYSTEM = `You check one call transcript against a short glossary. The transcript came from live captions or speech recognition, which mis-hear names, places, company and product names and acronyms, Thai ones especially.
+
+You do two separate jobs.
+
+1. Fixes. Where a line contains a mis-hearing or mis-spelling of a glossary term, give the fix.
+- Only when the context makes it clear the speaker meant that term: who is talking, the topic, the words around it. Sounding similar is not enough. Ordinary words used in their ordinary sense stay as they are, even when they resemble a term.
+- "Possible mentions" listed under a term were found by spelling alone. Many are coincidences. Judge each one in its line; never fix one because it is listed.
+- When you are unsure, leave it. A missed fix costs little; a wrong one puts a word in someone's mouth.
+- \`old\` is the exact text as it stands in that line, as short as possible (the mis-heard words only). \`new\` is that same span with the term spelled as the glossary has it. Change nothing else: no grammar, no punctuation, no style, no expanding an acronym into its meaning.
+- A term already spelled as the glossary has it needs no fix.
+
+2. Suggestions. Words the glossary does not have yet and probably should.
+- A proper noun (a person, company, place, product) or an acronym or term of art that looks mis-heard, is spelled two ways in this transcript, or is used without explanation, AND matters: it comes up at least twice or is clearly central to a point.
+- Not ordinary words, not one-off garbles, not the people listed as on the call, not anything already in the glossary.
+- \`term\` is your best spelling. Set \`confident\` true only when you know the real spelling (a well-known place or company, or the transcript spells it out); otherwise false, and the reader will correct it.
+- \`meaning\` only when the call itself makes it plain; null otherwise. Never guess what an acronym stands for.
+- At most 8, the most useful first. None is a fine answer.`;
+
+const GlossaryReview = z.object({
+  fixes: z.array(
+    z.object({
+      line: z.number().describe("The line's number, the N of its L<N> label"),
+      old: z.string().describe("The exact mis-heard text as it stands in that line"),
+      new: z.string().describe("That span with the glossary term's spelling"),
+      term: z.string().describe("The glossary term, exactly as listed"),
+      why: z.string().describe("A few words: what in the context shows this term was meant"),
+    }),
+  ),
+  suggestions: z.array(
+    z.object({
+      term: z.string(),
+      heard: z.array(z.string()).describe("How it appears in the transcript, each spelling once"),
+      kind: z.enum(["person", "company", "place", "product", "acronym", "term"]),
+      meaning: z.string().nullable(),
+      confident: z.boolean(),
+      company: z.string().nullable().describe("One of the companies listed for this call, when the term belongs to that company only; else null"),
+      lines: z.array(z.number()).describe("Up to 3 line numbers where it appears"),
+      why: z.string().describe("A few words on why it is worth adding"),
+    }),
+  ),
+});
+
+/** Check a transcript against the entries picked for it. `context` is the text built by glossary.js. */
+export async function reviewTranscript(context, meetingId = null) {
+  const { parsed, usage, model } = await withFallback(
+    "glossary check",
+    {
+      anthropic: async () => {
+        const response = await client().messages.parse({
+          model: await cheapAnthropicModel(),
+          max_tokens: 8000,
+          system: GLOSSARY_SYSTEM,
+          thinking: { type: "adaptive" },
+          output_config: { effort: "medium", format: zodOutputFormat(GlossaryReview) },
+          messages: [{ role: "user", content: context }],
+        });
+        const fail = (msg) => Object.assign(new Error(msg), { usage: response.usage });
+        if (response.stop_reason === "refusal") throw fail("the model declined to check this transcript");
+        if (!response.parsed_output) throw fail("the model's answer did not match the schema");
+        return { parsed: response.parsed_output, usage: response.usage, model: response.model };
+      },
+      openrouter: async () => {
+        const { text, usage, model } = await openRouter({
+          model: OPENROUTER_NEWEST_HAIKU,
+          max_tokens: 8000,
+          messages: [
+            { role: "system", content: GLOSSARY_SYSTEM },
+            { role: "user", content: context },
+          ],
+          response_format: { type: "json_schema", json_schema: { name: "glossary_review", strict: true, schema: z.toJSONSchema(GlossaryReview) } },
+        });
+        return { parsed: GlossaryReview.parse(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""))), usage, model };
+      },
+    },
+    meetingId,
+  );
+  return { ...parsed, usage, model };
 }
 
 /** A question about one recurring meeting, over its captures' summaries and matching lines. */

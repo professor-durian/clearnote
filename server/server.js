@@ -18,6 +18,9 @@ import {
   markUnsummarized,
   allTags,
   openActionItems,
+  addNotes,
+  notesOf,
+  removeNote,
 } from "./db.js";
 import { candidateEvents, getEvent, linkMeetingToEvent, upcomingEvents } from "./db.js";
 import { pickMatch, shouldAdoptTitle, reconcileParticipants } from "./matching.js";
@@ -32,6 +35,7 @@ import { usageReport, meetingUsage } from "./usage.js";
 import * as people from "./people.js";
 import * as rules from "./rules.js";
 import { fixMeetingNames } from "./names.js";
+import * as glossary from "./glossary.js";
 import { combineCaptures, mergeCandidates } from "./combine.js";
 import { nameSpeakers, applyVoiceNames, setAttended, speakerState, voiceLabels, invitedOthers } from "./whois.js";
 import { toText, toMarkdown, filenameFor } from "./export.js";
@@ -126,6 +130,17 @@ app.post(
   }),
 );
 
+// Your own notes and marked moments, sent from the in-call panel as you make them.
+app.post(
+  "/api/sessions/:id/notes",
+  requireToken,
+  wrap((req, res) => {
+    const meetingId = resolveMeetingId(req.params.id);
+    if (!meetingId) return res.status(404).json({ error: "unknown session" });
+    res.json({ ok: true, stored: addNotes(meetingId, Array.isArray(req.body?.notes) ? req.body.notes : []) });
+  }),
+);
+
 app.post(
   "/api/sessions/:id/segments",
   requireToken,
@@ -202,7 +217,8 @@ onAudioDone((id) => {
     console.warn(`[clearnote] people sync failed: ${err.message}`);
   }
   if (m && m.merged_json && !hasCaptions && m.status !== "ready") summarize(id).catch(() => {});
-  else scheduleSave(id, 1000);
+  // The audio transcript arrived after the summary: check it against the glossary too.
+  else glossary.glossaryPass(id).finally(() => scheduleSave(id, 1000));
 });
 
 // An edit in the dashboard (a transcript line, a title, an action item) updates
@@ -471,6 +487,11 @@ app.get(
     if (!p) return res.status(404).json({ error: "unknown person" });
     res.json({ ...p, dynamics: personDynamics(p, p.meetings.map((m) => m.id)) });
   }),
+);
+app.post(
+  "/api/people",
+  ownOrigin,
+  wrap((req, res) => res.json(people.addPerson(req.body || {}))),
 );
 app.patch(
   "/api/people/:id",
@@ -761,6 +782,8 @@ async function summarize(meetingId, template) {
     rules.recheck(meetingId);
     fixMeetingNames(meetingId); // "Liam" -> "Lliam", from the call's invitees
     await nameVoicesFirst(meetingId);
+    // Your glossary's spellings, checked into the transcript before the summary reads it.
+    await glossary.glossaryPass(meetingId);
     await summarizeOnly(meetingId, template);
   } finally {
     try {
@@ -944,6 +967,10 @@ async function summarizeOnly(meetingId, template) {
     ...whoWasThere(meetingId, segments, event),
     // The same meeting's open next steps: this call may say what became of them.
     earlier: earlierSteps(meetingId),
+    // What you typed or marked during the call: it steers what the summary covers.
+    notes: notesOf(meetingId),
+    // The spellings and meanings from your glossary that bear on this transcript.
+    glossary: glossary.glossaryForSummary(meetingId, picked.lines),
   };
   try {
     // Instructions given with this request, else the ones set on its recurring meeting.
@@ -1043,6 +1070,88 @@ app.get(
       transcripts: transcriptState(m.id),
       series: series.seriesOf(m.id),
     });
+  }),
+);
+
+// ---------------------------------------------------------------- glossary
+app.get("/api/glossary", wrap((req, res) => res.json(glossary.listGlossary())));
+app.post(
+  "/api/glossary",
+  ownOrigin,
+  wrap((req, res) => {
+    const { term, sounds, note, scope, scopeRef } = req.body || {};
+    res.json(glossary.saveEntry({ term, sounds, note, scope, scopeRef }));
+  }),
+);
+app.patch(
+  "/api/glossary/:id",
+  ownOrigin,
+  wrap((req, res) => {
+    const { term, sounds, note, scope, scopeRef, status } = req.body || {};
+    res.json(glossary.saveEntry({ id: Number(req.params.id), term, sounds, note, scope, scopeRef, status: ["active", "suggested", "dismissed"].includes(status) ? status : undefined }));
+  }),
+);
+app.delete(
+  "/api/glossary/:id",
+  ownOrigin,
+  wrap((req, res) => res.json({ ok: !!glossary.removeEntry(Number(req.params.id)) })),
+);
+// What the glossary changed in a capture's transcripts.
+app.get(
+  "/api/meetings/:id/glossary",
+  wrap((req, res) => {
+    const id = resolveMeetingId(req.params.id);
+    if (!id) return res.status(404).json({ error: "unknown meeting" });
+    res.json(glossary.glossaryOf(id));
+  }),
+);
+// Read the transcripts against the glossary again, e.g. after adding entries.
+app.post(
+  "/api/meetings/:id/glossary/check",
+  ownOrigin,
+  wrap(async (req, res) => {
+    const id = resolveMeetingId(req.params.id);
+    if (!id) return res.status(404).json({ error: "unknown meeting" });
+    if (!aiConfigured()) return res.status(400).json({ error: "Add an AI key in Settings first." });
+    const result = await glossary.glossaryPass(id, { force: true });
+    if (result.error) return res.status(502).json({ error: result.error });
+    scheduleSave(id, 1000);
+    res.json({ ...result, ...glossary.glossaryOf(id) });
+  }),
+);
+app.post(
+  "/api/meetings/:id/glossary/fixes/:fixId/undo",
+  ownOrigin,
+  wrap((req, res) => {
+    const id = resolveMeetingId(req.params.id);
+    if (!id) return res.status(404).json({ error: "unknown meeting" });
+    if (!glossary.undoFix(id, req.params.fixId)) return res.status(404).json({ error: "That correction is no longer there." });
+    scheduleSave(id, 1000);
+    res.json(glossary.glossaryOf(id));
+  }),
+);
+
+// A note added from the capture's page afterwards has no moment in the call.
+app.post(
+  "/api/meetings/:id/notes",
+  ownOrigin,
+  wrap((req, res) => {
+    const id = resolveMeetingId(req.params.id);
+    if (!id) return res.status(404).json({ error: "unknown meeting" });
+    const text = String(req.body?.text || "").trim();
+    if (!text) return res.status(400).json({ error: "Write the note first." });
+    addNotes(id, [{ text, atMs: null }]);
+    res.json(notesOf(id));
+  }),
+);
+app.delete(
+  "/api/meetings/:id/notes/:noteId",
+  ownOrigin,
+  wrap((req, res) => {
+    const id = resolveMeetingId(req.params.id);
+    if (!id) return res.status(404).json({ error: "unknown meeting" });
+    removeNote(id, req.params.noteId);
+    res.json(notesOf(id));
   }),
 );
 
@@ -1166,8 +1275,15 @@ app.patch(
     const seg = db.prepare(`SELECT * FROM segments WHERE id = ?`).get(req.params.id);
     if (!seg) return res.status(404).json({ error: "unknown segment" });
     const { text, speaker, renameAll } = req.body || {};
-    if (text !== undefined)
+    if (text !== undefined) {
       db.prepare(`UPDATE segments SET text = ? WHERE id = ?`).run(text, seg.id);
+      // A name or acronym you corrected by hand is worth remembering.
+      try {
+        glossary.learnFromEdit(seg.text, text, db.prepare(`SELECT id, title FROM meetings WHERE id = ?`).get(seg.meeting_id));
+      } catch (err) {
+        console.warn(`[clearnote] glossary: could not learn from that edit: ${err.message}`);
+      }
+    }
     if (speaker !== undefined) {
       if (renameAll) {
         db.prepare(`UPDATE segments SET speaker = ? WHERE meeting_id = ? AND speaker = ?`).run(
@@ -1327,7 +1443,15 @@ if (!process.env.NODE_TEST_CONTEXT && !process.env.CLEARNOTE_NO_BACKGROUND) {
   setTimeout(endAbandoned, 20_000);
   setInterval(endAbandoned, 10 * 60_000);
   startWebhookLoop();
-  startUpdateChecks();
+  startUpdateChecks({
+    auto: () => config.get("autoUpdate") !== false,
+    // A call being captured, summarised or transcribed: the restart waits for it.
+    // One left in that state by a crash stops counting after twelve hours.
+    busy: () =>
+      !!db
+        .prepare(`SELECT 1 FROM meetings WHERE started_at > ? AND ((status = 'live' AND ended_at IS NULL) OR status = 'processing' OR audio_status IN ('recording', 'transcribing')) LIMIT 1`)
+        .get(Date.now() - 12 * 3600e3),
+  });
 }
 // Build the People list from meetings captured before it existed.
 setTimeout(() => {

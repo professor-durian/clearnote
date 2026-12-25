@@ -378,6 +378,45 @@ const isCallCapture = (m) => CALLS.includes(m.platform);
 const sourceOf = (m) => (SOURCES[m.platform] && m.platform !== "web" ? SOURCES[m.platform] : "Website");
 const noun = (m) => (isCallCapture(m) ? "meeting" : "capture");
 
+/** Your own notes on a capture: what you typed or marked during the call. */
+const myNotesHtml = (notes) => `
+  <h2 style="margin:0 0 4px">Your notes</h2>
+  <p class="muted small" style="margin:0 0 8px">Typed or marked during the call, or added here. Private: they steer the summary but are never quoted in it, in the saved Doc or in the follow-up email.</p>
+  ${notes
+    .map(
+      (n) => `<div class="row" style="gap:8px;align-items:baseline;padding:3px 0">
+        <span style="flex:0 0 52px">${n.atMs != null ? citeLink(n.atMs) : ""}</span>
+        <span style="flex:1 1 auto">${n.text ? esc(n.text) : `<span class="muted">Marked this moment</span>`}</span>
+        <button type="button" class="dots" data-note="${esc(n.id)}" title="Remove this note" aria-label="Remove this note">×</button>
+      </div>`,
+    )
+    .join("")}
+  <form class="row" id="mynoteadd" style="margin-top:10px;gap:8px">
+    <sl-input size="small" placeholder="Add a note" style="flex:1" required></sl-input>
+    <sl-button size="small" type="submit">Add</sl-button>
+  </form>`;
+
+function wireMyNotes(m) {
+  const box = document.getElementById("mynotes");
+  if (!box) return;
+  const redraw = (notes) => {
+    box.innerHTML = myNotesHtml(notes);
+    wire();
+  };
+  const wire = () => {
+    for (const b of box.querySelectorAll("[data-note]"))
+      b.onclick = async () => redraw(await api(`/meetings/${m.id}/notes/${encodeURIComponent(b.dataset.note)}`, { method: "DELETE" }));
+    const form = box.querySelector("#mynoteadd");
+    if (form)
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = form.querySelector("sl-input").value.trim();
+        if (text) redraw(await api(`/meetings/${m.id}/notes`, { method: "POST", body: JSON.stringify({ text }) }));
+      };
+  };
+  wire();
+}
+
 // ------------------------------------------------------------------ before a call
 
 const callTime = (t) => {
@@ -896,6 +935,8 @@ async function renderMeeting(id, tabName = "notes") {
         <sl-dropdown placement="bottom-end" hoist id="more">
           <sl-icon-button slot="trigger" name="three-dots" label="More actions"></sl-icon-button>
           <sl-menu>
+            <sl-menu-item value="add-note"><sl-icon slot="prefix" name="pencil"></sl-icon>Add a note of your own</sl-menu-item>
+            <sl-menu-item value="glossary-check"><sl-icon slot="prefix" name="spellcheck"></sl-icon>Check against the glossary</sl-menu-item>
             <sl-menu-item value="md-notes"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes (.md)</sl-menu-item>
       <sl-menu-item value="md"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes and transcript (.md)</sl-menu-item>
       <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download everything as text (.txt)</sl-menu-item>
@@ -1038,6 +1079,7 @@ function notesPanel(m) {
             : ""
         }
       </section>
+      <section class="panel" id="mynotes" ${m.myNotes?.length ? "" : "hidden"}>${myNotesHtml(m.myNotes || [])}</section>
       ${
         s.follow_up?.body
           ? `<section class="panel" id="followup">
@@ -1227,6 +1269,7 @@ function transcriptPanel(m) {
           : `<strong class="small">${esc(versions[0][1])}${count(versions[0][0])}</strong>`
       }
     </div>
+    <div id="glossfixes"></div>
     <p class="muted small" style="margin:0 0 10px"><span id="txhint">${esc(versions.find((v) => v[0] === inUse)[2])}</span>
       ${versions.length > 1 ? ` The one in use is what the notes Doc, Copy and anything sent on are made from, and what a new summary is written from unless you pick another.${m.transcripts?.choice ? "" : " You haven't picked: it's the most complete."}` : ""}</p>
     ${versions.map(([k]) => body[k].replace("<div ", `<div ${k === inUse ? "" : "hidden "}`)).join("")}
@@ -1406,6 +1449,25 @@ function wireMeeting(m) {
   document.getElementById("copymenu").addEventListener("sl-select", (e) => copyFrom(m, e.detail.item.value).catch((err) => notify(err.message, "danger")));
   document.getElementById("savemenu").addEventListener("sl-select", (e) => runAction(e.detail.item.value, m));
   document.getElementById("more").addEventListener("sl-select", async (e) => {
+    if (e.detail.item.value === "glossary-check") {
+      notify("Reading the transcript against your glossary…");
+      try {
+        const r = await api(`/meetings/${m.id}/glossary/check`, { method: "POST" });
+        notify(`${r.applied ? `${r.applied} correction${r.applied === 1 ? "" : "s"} made` : "Nothing to correct"}${r.suggested ? `; ${r.suggested} new suggestion${r.suggested === 1 ? "" : "s"} in the Glossary` : ""}.`, "success");
+        route();
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+      return;
+    }
+    if (e.detail.item.value === "add-note") {
+      // The notes panel is on the Notes tab and stays out of the way until there is a note or you ask for it.
+      await showTab(document.getElementById("mtabs"), "notes");
+      const box = document.getElementById("mynotes");
+      box.hidden = false;
+      box.scrollIntoView({ block: "center" });
+      return void box.querySelector("sl-input")?.focus();
+    }
     const v = e.detail.item.value;
     if (v === "copy") {
       await copyFrom(m, "notes");    } else runAction(v, m);
@@ -1424,6 +1486,8 @@ function wireMeeting(m) {
     e.preventDefault();
     goToLine(Number(c.dataset.ms));
   });
+  wireMyNotes(m);
+  showGlossaryFixes(m);
   const fu = m.summary?.follow_up;
   if (fu?.body && document.getElementById("fucopy")) {
     document.getElementById("fucopy").onclick = async () => {
@@ -2415,8 +2479,9 @@ async function renderSettings(tabName = "general") {
           <p style="margin:0"><b>Settings file:</b> <code>${esc(cfg.file)}</code></p>
           <p class="muted" style="margin:0">The extension's server address and sync token are set in the extension's own options (right-click the ClearNote icon › Options).</p>
           <h3>Updates</h3>
-          <p class="muted" style="margin:0">ClearNote checks <code>${esc(ver?.remote || "its GitHub copy")}</code> for new versions every few hours. Updating restarts the
+          <p class="muted" style="margin:0">ClearNote checks <code>${esc(ver?.remote || "its GitHub copy")}</code> for new versions every hour. Updating restarts the
             server; the extension reloads itself within ten minutes, once no call is open.</p>
+          ${sw("autoUpdate", "Install updates by themselves", "Within the hour, on each of your computers, once no call is being captured or worked on. Off: a banner at the top offers the update.")}
           <div class="row"><span>Version <code>${esc(ver?.commit || "unknown")}</code></span>
             <sl-button id="updcheck" size="small">Check now</sl-button><span id="updresult" class="small"></span></div>
         </div></sl-tab-panel>
@@ -2983,6 +3048,14 @@ async function renderPeople() {
       <div style="flex:1 1 300px">
         <h1>People</h1>
         <p class="sub" style="margin:0">${list.length} people you've met with, from call speakers and calendar invites.</p>
+        <details class="small" id="padd" style="margin-top:8px"><summary>Add someone you haven't had a call with yet</summary>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+            <sl-input size="small" data-p="name" label="Name" style="flex:1 1 150px"></sl-input>
+            <sl-input size="small" data-p="email" label="Email (optional)" style="flex:1 1 180px"></sl-input>
+            <sl-input size="small" data-p="role" label="Role (optional)" style="flex:1 1 150px"></sl-input>
+            <sl-input size="small" data-p="company" label="Company (optional)" style="flex:1 1 150px"></sl-input>
+            <sl-button size="small" variant="primary" id="paddgo">Add</sl-button>
+          </div></details>
       </div>
       <sl-input id="pfind" size="small" placeholder="Find a person…" clearable style="width:220px"><sl-icon name="search" slot="prefix"></sl-icon></sl-input>
       <sl-radio-group id="psort" value="${peopleSort}" size="small">
@@ -3030,8 +3103,8 @@ async function renderPeople() {
                 <td><a class="mtitle" href="#/people/${p.id}">${esc(p.name)}</a><div class="muted small">${esc([p.role, p.company].filter(Boolean).join(", ") || p.email || "no email yet")}</div></td>
                 <td>${p.meetings}</td>
                 <td>${p.spoke}</td>
-                <td style="white-space:nowrap">${when(p.last_met)}</td>
-                <td style="white-space:nowrap" class="muted">${new Date(p.first_met).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}</td>
+                <td style="white-space:nowrap">${p.last_met ? when(p.last_met) : `<span class="muted">No call yet</span>`}</td>
+                <td style="white-space:nowrap" class="muted">${p.first_met ? new Date(p.first_met).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : ""}</td>
                 <td style="text-align:right"><sl-button size="small" href="#/?person=${p.id}">Their calls</sl-button></td>
               </tr>`,
             )
@@ -3094,6 +3167,15 @@ async function renderPeople() {
       renderPeople();
     };
   }
+  document.getElementById("paddgo").onclick = async () => {
+    const body = Object.fromEntries([...document.querySelectorAll("#padd [data-p]")].map((el) => [el.dataset.p, el.value.trim()]));
+    try {
+      const p = await api("/people", { method: "POST", body: JSON.stringify(body) });
+      location.hash = `#/people/${p.id}`;
+    } catch (err) {
+      notify(err.message, "danger");
+    }
+  };
   document.getElementById("pfind").addEventListener("sl-input", (e) => {
     const q = e.target.value.trim().toLowerCase();
     for (const tr of document.querySelectorAll("#prows tr")) tr.hidden = !!q && !tr.dataset.find.includes(q);
@@ -3295,13 +3377,158 @@ async function renderActions() {
   });
 }
 
+// ------------------------------------------------------------------- glossary
+
+const GLOSS_TX = { audio: "audio transcript", captions: "captions", google: "Google transcript" };
+
+/** Above a capture's transcript: what the glossary changed, each with its original and an undo. */
+async function showGlossaryFixes(m) {
+  const box = document.getElementById("glossfixes");
+  if (!box) return;
+  let g;
+  try {
+    g = await api(`/meetings/${m.id}/glossary`);
+  } catch {
+    return;
+  }
+  const fixes = g.fixes.filter((f) => !f.undone);
+  if (!fixes.length || !box.isConnected) return;
+  // One row per swap: a name corrected on forty lines is one thing to read and one to undo.
+  const groups = [...Map.groupBy(fixes, (f) => `${f.source}|${f.term || f.to}`).values()];
+  box.innerHTML = `<details class="small" style="margin:0 0 10px">
+    <summary>${groups.length === 1 && fixes.length > 1 ? `${esc(groups[0][0].term || groups[0][0].to)} corrected in ${fixes.length} lines` : `${fixes.length} spelling${fixes.length === 1 ? "" : "s"} corrected`} from your <a href="#/glossary">glossary</a></summary>
+    ${groups
+      .map(
+        (list) => `<div class="row" style="gap:8px;align-items:baseline;padding:3px 0">
+          <span style="flex:0 0 52px">${citeLink(list[0].startMs)}</span>
+          <span style="flex:1 1 auto">${
+            list.length > 1
+              ? `<b>${esc(list[0].term || list[0].to)}</b> corrected in ${list.length} lines <span class="muted">of the ${GLOSS_TX[list[0].source] || "transcript"}, first here</span>`
+              : `“${esc(list[0].from)}” became <b>${esc(list[0].to)}</b> <span class="muted">in the ${GLOSS_TX[list[0].source] || "transcript"}${list[0].why ? ` · ${esc(list[0].why)}` : ""}</span>`
+          }</span>
+          <a href="#" data-undo="${esc(list.map((f) => f.id).join(","))}">${list.length > 1 ? "Undo all" : "Undo"}</a>
+        </div>`,
+      )
+      .join("")}
+  </details>`;
+  box.addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-undo]");
+    if (!a) return;
+    e.preventDefault();
+    try {
+      for (const id of a.dataset.undo.split(",")) await api(`/meetings/${m.id}/glossary/fixes/${id}/undo`, { method: "POST" });
+      notify("Put back as it was heard.", "success");
+      route();
+    } catch (err) {
+      notify(err.message, "danger");
+    }
+  });
+}
+
+async function renderGlossary(editId = null) {
+  view.innerHTML = loading("Loading the glossary…");
+  const g = await api("/glossary");
+  const scopes = [
+    ["global", "Every call"],
+    ...g.companies.map((c, i) => [`c:${i}`, `Calls with ${c}`]),
+    ...g.meetings.map((s, i) => [`m:${i}`, `The meeting “${s.name}”`]),
+  ];
+  const scopeValue = (e) => (e.scope === "company" ? `c:${g.companies.findIndex((c) => c === e.scopeRef)}` : e.scope === "meeting" ? `m:${g.meetings.findIndex((s) => s.uid === e.scopeRef)}` : "global");
+  const scopeOf = (v) => (v.startsWith("c:") ? { scope: "company", scopeRef: g.companies[Number(v.slice(2))] } : v.startsWith("m:") ? { scope: "meeting", scopeRef: g.meetings[Number(v.slice(2))]?.uid } : { scope: "global", scopeRef: null });
+  const where = (e) => (e.scope === "company" ? `Calls with ${e.scopeName}` : e.scope === "meeting" ? `The meeting “${e.scopeName || "removed"}”` : "Every call");
+  const editing = editId ? [...g.entries, ...g.suggestions].find((e) => e.id === editId) : null;
+  const seenIn = (s) =>
+    (s.evidence || [])
+      .filter((ev) => ev.meetingId)
+      .map((ev) => `<a href="#/m/${esc(ev.meetingId)}/transcript${ev.at?.length ? `?at=${ev.at[0]}` : ""}">${esc(ev.title || "a call")}</a>`)
+      .join(", ");
+  view.innerHTML = `<h1>Glossary</h1>
+    <p class="sub">Names, places and acronyms a transcript gets wrong, with what they mean. After each call the transcript is read against the few entries that bear on it: its company's, its meeting's, and any other whose spelling or something close to it was said. A correction is only made when the context supports it, and each one can be undone on the capture's Transcript tab.</p>
+    ${
+      g.suggestions.length
+        ? `<section class="panel" id="gsug"><h2 style="margin:0 0 4px">Suggested</h2>
+            <p class="muted small" style="margin:0 0 8px">Found in your calls or in corrections you made by hand. None is in use until you add it.</p>
+            ${g.suggestions
+              .map(
+                (s) => `<div class="row" style="gap:10px;align-items:center;flex-wrap:nowrap;padding:6px 0;border-top:1px solid var(--line)" data-id="${s.id}">
+                  <div style="flex:1 1 auto;min-width:0"><b>${esc(s.term)}</b>${s.evidence?.some((ev) => ev.confident === false) ? ` <span class="muted small">spelling unsure</span>` : ""}
+                    ${s.sounds.length ? `<span class="muted"> · heard as ${s.sounds.map((x) => `“${esc(x)}”`).join(", ")}</span>` : ""}
+                    ${s.note ? `<div class="small">${esc(s.note)}</div>` : ""}
+                    <div class="muted small">${s.origin === "edit" ? "From a correction you made" : `In ${s.seen} call${s.seen === 1 ? "" : "s"}`}${seenIn(s) ? `: ${seenIn(s)}` : ""}${s.evidence?.at(-1)?.why && s.origin !== "edit" ? ` · ${esc(s.evidence.at(-1).why)}` : ""} · ${esc(where(s))}</div></div>
+                  <div style="flex:0 0 auto;display:flex;gap:6px">
+                    <sl-button size="small" variant="primary" data-act="add">Add</sl-button>
+                    <sl-button size="small" data-act="edit">Change first</sl-button>
+                    <sl-button size="small" data-act="dismiss">Not needed</sl-button>
+                  </div>
+                </div>`,
+              )
+              .join("")}</section>`
+        : ""
+    }
+    <section class="panel" id="gform">
+      <h2 style="margin:0 0 8px">${editing ? `Change “${esc(editing.term)}”` : "Add an entry"}</h2>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <sl-input size="small" id="gterm" label="Spelling" placeholder="Rangsit" style="flex:1 1 160px" value="${esc(editing?.term || "")}"></sl-input>
+        <sl-input size="small" id="gsounds" label="Heard as (optional, commas between)" placeholder="rung sit, Rang Sit" style="flex:2 1 220px" value="${esc((editing?.sounds || []).join(", "))}"></sl-input>
+        <sl-select size="small" id="gscope" label="Applies to" hoist style="flex:1 1 200px" value="${editing ? scopeValue(editing) : "global"}">
+          ${scopes.map(([v, label]) => `<sl-option value="${v}">${esc(label)}</sl-option>`).join("")}
+        </sl-select>
+      </div>
+      <sl-input size="small" id="gnote" label="What it is or means (optional)" placeholder="District north of Bangkok where the campus is" style="margin-top:8px" value="${esc(editing?.note || "")}"></sl-input>
+      <div class="row" style="gap:8px;margin-top:10px">
+        <sl-button size="small" variant="primary" id="gsave">${editing ? (editing.status === "suggested" ? "Add to the glossary" : "Save changes") : "Add"}</sl-button>
+        ${editing ? `<sl-button size="small" id="gcancel">Cancel</sl-button>` : ""}
+      </div>
+    </section>
+    ${
+      g.entries.length
+        ? `<section class="panel"><h2 style="margin:0 0 8px">${g.entries.length} in use</h2>
+            <table class="plain small" id="gtable" style="width:100%"><thead><tr><th>Spelling</th><th>Heard as</th><th>What it is</th><th>Applies to</th><th></th></tr></thead><tbody>
+            ${g.entries
+              .map(
+                (e) => `<tr data-id="${e.id}"><td><b>${esc(e.term)}</b></td><td>${esc(e.sounds.join(", "))}</td><td>${esc(e.note)}</td><td>${esc(where(e))}</td>
+                  <td style="white-space:nowrap;text-align:right"><a href="#" data-act="edit">Change</a> · <a href="#" data-act="remove">Remove</a></td></tr>`,
+              )
+              .join("")}
+            </tbody></table></section>`
+        : `<div class="empty"><b>Nothing in the glossary yet.</b><br/>Add a spelling above, or wait for suggestions from your next calls.</div>`
+    }`;
+  const val = (id) => document.getElementById(id).value;
+  const run = async (fn) => {
+    try {
+      await fn();
+      await renderGlossary();
+    } catch (err) {
+      notify(err.message, "danger");
+    }
+  };
+  document.getElementById("gsave").onclick = () =>
+    run(async () => {
+      const body = { term: val("gterm"), sounds: val("gsounds"), note: val("gnote"), ...scopeOf(val("gscope")), ...(editing ? { status: "active" } : {}) };
+      await api(editing ? `/glossary/${editing.id}` : "/glossary", { method: editing ? "PATCH" : "POST", body: JSON.stringify(body) });
+      notify(`“${body.term.trim()}” is in the glossary.`, "success");
+    });
+  if (editing) document.getElementById("gcancel").onclick = () => renderGlossary();
+  view.onclick = null;
+  for (const el of view.querySelectorAll("[data-act]"))
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      const id = Number(el.closest("[data-id]").dataset.id);
+      const act = el.dataset.act;
+      if (act === "edit") return renderGlossary(id).then(() => document.getElementById("gform").scrollIntoView({ block: "center" }));
+      if (act === "add") return run(() => api(`/glossary/${id}`, { method: "PATCH", body: JSON.stringify({ status: "active" }) }));
+      if (act === "dismiss") return run(() => api(`/glossary/${id}`, { method: "PATCH", body: JSON.stringify({ status: "dismissed" }) }));
+      if (act === "remove") return run(() => api(`/glossary/${id}`, { method: "DELETE" }));
+    });
+}
+
 // ------------------------------------------------------------------- router
 
 function route() {
   clearTimeout(refreshTimer);
   const hash = location.hash.replace(/^#\/?/, "").split("?")[0];
   const [part, ...rest] = hash.split("/");
-  const section = ["actions", "settings", "people"].includes(part) ? part : part === "meetings" ? "series" : "meetings";
+  const section = ["actions", "settings", "people", "glossary"].includes(part) ? part : part === "meetings" ? "series" : "meetings";
   for (const a of document.querySelectorAll("[data-nav]")) a.classList.toggle("on", a.dataset.nav === section);
 
   const show = (p) =>
@@ -3317,6 +3544,7 @@ function route() {
   if (part === "meetings" && rest[0]) return show(renderSeries(rest[0]));
   if (part === "meetings") return show(renderSeriesList());
   if (part === "actions") return show(renderActions());
+  if (part === "glossary") return show(renderGlossary());
   if (part === "people" && rest[0]) return show(renderPerson(rest[0]));
   if (part === "people") return show(renderPeople());
   if (part === "settings") return show(renderSettings(rest[0] || "general"));

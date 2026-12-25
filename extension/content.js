@@ -257,6 +257,7 @@
           paint({ status: paused ? "paused" : "capturing", statusText: paused ? "Paused" : "Capturing" });
         },
         onAudio: (on) => (on ? startPageAudio() : pageRecorder.stop("stopped")),
+        onNote: addNote,
         onDiagnose: () => {
           const r = diag.show();
           paint({ note: r.verdict });
@@ -461,6 +462,22 @@
       });
     }
   }
+
+  // A note of your own, or (with no words) a moment you marked. Kept with the
+  // capture at the time it was made; the summary reads the call around it.
+  async function addNote(text) {
+    if (!session) return "Notes start once the call is being captured.";
+    const atMs = Math.max(0, Date.now() - session.startedAt);
+    const id = `${session.startedAt.toString(36)}-${atMs.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    await send("note", { sessionId: session.id, note: { id, atMs, text: String(text || "").trim(), at: Date.now() } });
+    return `${text ? "Noted" : "Marked"} at ${CN.fmtClock(atMs)}`;
+  }
+
+  // The shortcut (Option+Shift+M) marks the moment from anywhere in the call tab.
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type !== "markMoment" || !session) return;
+    addNote("").then((told) => sidebar?.tell(told));
+  });
 
   // Audio recording is started from the extension icon; reflect it here.
   chrome.runtime.onMessage.addListener((msg) => {

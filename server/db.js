@@ -155,6 +155,8 @@ addColumn("action_items", "at_ms", "INTEGER"); // where in the call it was said
 // What a later call of the same meeting said about it:
 // { status: done|still_open|dropped, note, at, from: that capture's id, checkedAt, ticked }
 addColumn("action_items", "followup_json", "TEXT");
+// Your own notes and marked moments, typed during the call: [{ id, atMs, text, at }].
+addColumn("meetings", "my_notes_json", "TEXT");
 addColumn("meetings", "previous_summary_json", "TEXT"); // older single "earlier summary" (folded into versions)
 // Every summary written for a meeting: [{at, source, summary}], oldest first.
 addColumn("meetings", "summary_versions_json", "TEXT");
@@ -415,6 +417,7 @@ export function getMeeting(meetingId) {
       .map((r) => r.tag),
     actionItems: actionItemsOf(meetingId),
     earlierSteps: earlierUpdates(meetingId),
+    myNotes: notesOf(meetingId),
     insights: db.prepare(`SELECT * FROM insights WHERE meeting_id = ? ORDER BY id`).all(meetingId),
     segments: getSegments(meetingId),
   };
@@ -504,6 +507,44 @@ const withFollowup = ({ followup_json, ...a }) => {
 };
 
 /** A capture's next steps, each with what a later call said about it, if one did. */
+/** Your own notes on a capture, in the order of the call; ones with no time come last. */
+export function notesOf(meetingId) {
+  let list = [];
+  try {
+    list = JSON.parse(db.prepare(`SELECT my_notes_json v FROM meetings WHERE id = ?`).get(meetingId)?.v || "[]");
+  } catch {
+    /* an unreadable column reads as no notes */
+  }
+  return list.sort((a, b) => (a.atMs ?? Infinity) - (b.atMs ?? Infinity) || (a.at || 0) - (b.at || 0));
+}
+
+/**
+ * Add notes to a capture. A note is your words at a moment of the call; with
+ * no words it is a moment you marked. Sent again (a retry), a note is kept once.
+ */
+export const addNotes = db.transaction((meetingId, notes = []) => {
+  const list = notesOf(meetingId);
+  const have = new Set(list.map((n) => n.id));
+  let added = 0;
+  for (const n of notes) {
+    const id = String(n?.id || "").slice(0, 64) || `n${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+    if (have.has(id)) continue;
+    have.add(id);
+    const atMs = Number.isFinite(Number(n?.atMs)) && n?.atMs !== null && n?.atMs !== "" ? Math.max(0, Math.round(Number(n.atMs))) : null;
+    list.push({ id, atMs, text: String(n?.text || "").trim().slice(0, 2000), at: Number(n?.at) || Date.now() });
+    added++;
+  }
+  if (added) db.prepare(`UPDATE meetings SET my_notes_json = ? WHERE id = ?`).run(JSON.stringify(list), meetingId);
+  return added;
+});
+
+export function removeNote(meetingId, noteId) {
+  const list = notesOf(meetingId);
+  const kept = list.filter((n) => n.id !== noteId);
+  if (kept.length !== list.length) db.prepare(`UPDATE meetings SET my_notes_json = ? WHERE id = ?`).run(kept.length ? JSON.stringify(kept) : null, meetingId);
+  return list.length - kept.length;
+}
+
 export function actionItemsOf(meetingId) {
   return db.prepare(`SELECT * FROM action_items WHERE meeting_id = ? ORDER BY done, id`).all(meetingId).map(withFollowup);
 }

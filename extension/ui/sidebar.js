@@ -55,6 +55,20 @@
     .say { font-size: 12.5px; line-height: 1.45; margin-top: 2px; color: #d7e0ea; }
     .seg.partial .say { color: #94a3b4; font-style: italic; }
     .empty { font-size: 12px; color: #7a8492; padding: 14px 2px; line-height: 1.5; }
+    /* Your own notes: kept outside the part that is redrawn on every caption
+       line, so what you are typing is never lost. */
+    .notebar { margin-top: 6px; padding: 8px 10px; background: #11161d; border: 1px solid #2a3340;
+      border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
+    :host([data-collapsed="true"]) .notebar, .notebar[hidden] { display: none; }
+    .notebar .line { display: flex; gap: 6px; }
+    .notebar input { flex: 1; min-width: 0; font-size: 12.5px; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid #2a3340; background: #0e131a; color: #e6edf3; outline: none; }
+    .notebar input:focus { border-color: #2f7cf6; }
+    .notebar input::placeholder { color: #6b7685; }
+    .notebar button { font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 8px;
+      border: 1px solid #2a3340; background: #1a222c; color: #d7e0ea; cursor: pointer; white-space: nowrap; }
+    .notebar button:hover { background: #222b36; }
+    .notebar .said { font-size: 11px; color: #8b97a6; margin-top: 5px; min-height: 14px; }
     .foot { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #202834; background: #0e131a; }
     .btn { flex: 1; text-align: center; font-size: 12px; font-weight: 600; padding: 7px 10px;
       border-radius: 8px; border: 1px solid #2a3340; background: #1a222c; color: #d7e0ea;
@@ -86,7 +100,8 @@
   const ASK_AUDIO_MS = 45000;
 
   class Sidebar {
-    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, collapsed = false, place = null }) {
+    constructor({ dashboardUrl, onToggleCapture, debug = false, onDiagnose, onRecord, onAudio, onNote, collapsed = false, place = null }) {
+      this.onNote = onNote; // a note of your own, or "" for a marked moment; answers with what to show
       this.place = place; // default corner for this platform, e.g. { bottom: 76, left: 16 }
       this.onAudio = onAudio; // start or stop recording audio from the page
       this.dashboardUrl = dashboardUrl;
@@ -104,6 +119,7 @@
       this.root.append(style);
       this.body = document.createElement("div");
       this.root.append(this.body);
+      if (onNote) this._noteBar();
       document.documentElement.append(this.host);
       this.state = {
         status: "idle",
@@ -144,7 +160,13 @@
                 ? `<span class="ask">Record audio?</span><button class="askbtn" data-act="audio">Record</button><button class="quiet" data-act="notnow">Not now</button>`
                 : `<button class="quiet" data-act="audio">record audio</button>`
               : ""
-          }</div>`;
+          }${this.onNote && s.status === "capturing" ? `<button class="quiet" data-act="mark" title="Mark this moment as important (Option+Shift+M)">mark</button>` : ""}</div>`;
+        const mark = this.body.querySelector('[data-act="mark"]');
+        if (mark)
+          mark.onclick = async (e) => {
+            e.stopPropagation();
+            this.tell(await this.onNote(""));
+          };
         const notNow = this.body.querySelector('[data-act="notnow"]');
         if (notNow)
           notNow.onclick = (e) => {
@@ -234,8 +256,53 @@
       if (feed) feed.scrollTop = feed.scrollHeight;
     }
 
+    /** The row for your own notes, built once: redrawing the panel leaves it alone. */
+    _noteBar() {
+      const bar = document.createElement("div");
+      bar.className = "notebar";
+      bar.innerHTML = `<div class="line">
+          <input type="text" maxlength="2000" placeholder="Note for the summary, then Enter" aria-label="Note for the summary" />
+          <button type="button" title="Mark this moment as important (Option+Shift+M)">Mark</button>
+        </div>
+        <div class="said" aria-live="polite"></div>`;
+      const input = bar.querySelector("input");
+      const said = bar.querySelector(".said");
+      this.say = (text) => {
+        said.textContent = text || "";
+        clearTimeout(this._sayTimer);
+        if (text) this._sayTimer = setTimeout(() => (said.textContent = ""), 4000);
+      };
+      const add = async (text) => this.say(await this.onNote(text));
+      // The call's own keyboard shortcuts must not fire on what you type here.
+      for (const type of ["keydown", "keyup", "keypress"])
+        input.addEventListener(type, (e) => {
+          e.stopPropagation();
+          if (type === "keydown" && e.key === "Enter" && !e.isComposing && input.value.trim()) {
+            const text = input.value.trim();
+            input.value = "";
+            add(text);
+          }
+        });
+      bar.querySelector("button").onclick = () => add("");
+      this.root.append(bar);
+    }
+
+    /** Confirm something in a few words, wherever you are looking: under the note box, or on the small pill. */
+    tell(text) {
+      if (!text) return;
+      if (!this.collapsed && this.say) return this.say(text);
+      this._flash = text;
+      this.render();
+      clearTimeout(this._flashTimer);
+      this._flashTimer = setTimeout(() => {
+        this._flash = "";
+        this.render();
+      }, 3500);
+    }
+
     /** One or two words for the small pill. */
     _short(s) {
+      if (this._flash) return this._flash.toLowerCase();
       if (s.recordingAudio) return "audio on";
       if (s.status === "capturing") return "captions on";
       if (s.status === "paused") return "paused";

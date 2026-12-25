@@ -98,12 +98,12 @@ async function drain() {
       } catch (err) {
         // The server no longer has this capture (deleted while it was open):
         // ending it can never succeed, and waiting would hold up everything behind it.
-        const gone = err.status === 404 && head.path.endsWith("/end");
+        const gone = err.status === 404 && /\/(end|notes)$/.test(head.path);
         if (!gone) {
           console.warn("[ClearNote] send failed, will retry:", err.message);
           break; // leave the queue intact; the next alarm retries
         }
-        console.warn("[ClearNote] capture is gone from the server; not ending it:", err.message);
+        console.warn("[ClearNote] capture is gone from the server; dropping what was queued for it:", err.message);
       }
       const { [QUEUE_KEY]: cur = [] } = await chrome.storage.local.get(QUEUE_KEY);
       await chrome.storage.local.set({ [QUEUE_KEY]: cur.slice(take) });
@@ -266,6 +266,13 @@ const handlers = {
       path: `/api/sessions/${encodeURIComponent(sessionId)}/segments`,
       body: { segments },
     });
+    drain();
+    return { ok: true };
+  },
+
+  // A note of your own, queued like caption lines so one made offline still arrives.
+  async note({ sessionId, note }) {
+    await enqueue({ path: `/api/sessions/${encodeURIComponent(sessionId)}/notes`, body: { notes: [note] } });
     drain();
     return { ok: true };
   },
@@ -593,6 +600,10 @@ async function stopRecording(reason) {
 
 // Keyboard shortcut (Alt+Shift+R by default) toggles recording on the active tab.
 chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command === "mark-moment" && tab?.id) {
+    // Every frame hears it; only the one capturing the call acts.
+    return void chrome.tabs.sendMessage(tab.id, { type: "markMoment" }).catch(() => {});
+  }
   if (command !== "toggle-audio" || !tab?.id) return;
   const rec = await recording();
   if (rec?.tabId === tab.id) return stopRecording("stopped");
