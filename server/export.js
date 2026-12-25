@@ -62,6 +62,7 @@ export function toText(meeting) {
 
   if (s.tldr) out.push("SUMMARY", s.tldr, "");
   out.push(...section("Key points", (s.key_points || []).map((p) => `- ${p}`)));
+  for (const x of s.sections || []) out.push(...section(x.title, x.points.map((p) => `- ${p}`)));
   out.push(...section("Decisions", (s.decisions || []).map((d) => `- ${d}`)));
   out.push(...section("Raised, not decided", (s.proposals || []).map((d) => `- ${d}`)));
   out.push(
@@ -110,8 +111,51 @@ export function toText(meeting) {
   return `${out.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
+/**
+ * The same capture as Markdown: headings, real tick boxes, and the transcript
+ * last, so it pastes into a notes app or a Google Doc with its shape kept.
+ * @param {object} meeting a row from getMeeting()
+ */
+export function toMarkdown(meeting, { transcript = true } = {}) {
+  const s = meeting.summary || {};
+  const out = [`# ${meeting.title || "Untitled meeting"}`, ""];
+  out.push([meeting.platform_label || meeting.platform, when(meeting.started_at), duration(meeting)].filter(Boolean).join(" · "));
+  if (meeting.participants?.length) out.push("", `**Participants:** ${meeting.participants.join(", ")}`);
+  if (meeting.silentInvitees?.length) out.push("", `**Invited, never spoke:** ${meeting.silentInvitees.map((p) => p.name || p.email).join(", ")}`);
+  const part = (heading, lines) => {
+    if (lines?.length) out.push("", `## ${heading}`, "", ...lines);
+  };
+  const bullets = (items) => (items || []).map((p) => `- ${p}`);
+  if (s.headline) out.push("", `**${s.headline}**`);
+  part("Summary", s.tldr ? [s.tldr] : []);
+  part("Key points", bullets(s.key_points));
+  for (const x of s.sections || []) part(x.title, bullets(x.points));
+  part("Decisions", bullets(s.decisions));
+  part("Raised, not decided", bullets(s.proposals));
+  part(
+    "Next steps",
+    (meeting.actionItems || []).map((a) => {
+      const bits = [a.due && `due ${a.due}`, a.at_ms != null && `[${clock(a.at_ms)}]`].filter(Boolean).join(", ");
+      return `- [${a.done ? "x" : " "}] ${a.owner ? `**${a.owner}:** ` : ""}${a.text}${bits ? ` (${bits})` : ""}`;
+    }),
+  );
+  part(
+    "From earlier calls",
+    (meeting.earlierSteps || []).map((a) => `- **${stepStatus(a.followup)}:** ${a.owner ? `${a.owner}: ` : ""}${a.text}${a.followup.note ? `. ${a.followup.note}` : ""}${a.followup.at ? ` [${a.followup.at}]` : ""}`),
+  );
+  part("Open questions", bullets(s.open_questions));
+  if (s.next_meeting) part("Next meeting", [s.next_meeting]);
+  if (s.follow_up?.body) part("Follow-up email", [...(s.follow_up.subject ? [`**Subject:** ${s.follow_up.subject}`, ""] : []), s.follow_up.body]);
+  if (s.notice) out.push("", `_${s.notice}_`);
+  if (transcript && meeting.segments?.length) {
+    // Two trailing spaces keep each remark on its own line.
+    part("Transcript", meeting.segments.map((seg) => `**[${clock(seg.start_ms)}] ${seg.speaker}:** ${seg.text}  `));
+  }
+  return `${out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+}
+
 /** A filename that survives every filesystem, dated so exports sort by date. */
-export function filenameFor(meeting) {
+export function filenameFor(meeting, ext = "txt") {
   const d = new Date(meeting.started_at);
   const date = [
     d.getFullYear(),
@@ -126,5 +170,5 @@ export function filenameFor(meeting) {
     .slice(0, 60)
     .replace(/\s/g, "-");
 
-  return `${date}-${title || "meeting"}.txt`;
+  return `${date}-${title || "meeting"}.${ext}`;
 }

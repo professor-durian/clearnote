@@ -126,10 +126,22 @@ done, still open or dropped. One is ticked off only when a line of the
 transcript says so. The meeting's page lists what is still open. A follow-up
 email is drafted with the summary; nothing is sent.
 
+**Before a call** — the Captures page lists the calls coming up this week from
+your calendar. Each has a brief: the next steps still open, what was decided
+and left open last time, and who is coming, with your notes on them. It is put
+together from what is already saved, so it costs nothing and is ready as soon
+as the calendar has the event. A call that is not a recurring meeting draws on
+earlier calls with the same people. Copy it as Markdown.
+
+**Your own summary shape** — on a meeting's page, say in plain words how its
+calls should be summarised ("add a Scorecard section with every number
+reported"). A section you name gets its own heading, with sources like any
+other point. It applies to summaries ClearNote writes from then on.
+
 **The transcript** — full text with timestamps, editable in place, speaker
 rename across the whole meeting, full-text search across every meeting.
-**Download .txt** exports the meeting — summary, action items and transcript —
-as plain text named by date and title. **Delete** removes a meeting, its
+**Download** exports the meeting, named by date and title: the notes as
+Markdown, the notes and transcript as Markdown, or everything as plain text. **Delete** removes a meeting, its
 transcript, its action items and its search entries, and is not undoable.
 
 ## Google Calendar
@@ -384,6 +396,7 @@ from now; *Also send past captures* sends the rest.
     "transcriptSource": "captions | audio+captions",
     "summary": {
       "headline": "…", "tldr": "…", "keyPoints": [], "decisions": [], "proposals": [], "openQuestions": [],
+      "sections": [{ "title": "…", "points": [] }],
       "followUpEmail": { "subject": "…", "body": "…" }
     },
     "actionItems": [{ "text": "…", "owner": "…", "due": "…", "priority": "…", "done": false }],
@@ -405,7 +418,8 @@ from now; *Also send past captures* sends the rest.
 
 A point in `keyPoints`, `decisions`, `proposals` (raised, not decided) or
 `openQuestions` may end in `[mm:ss]`: the transcript line it rests on.
-`followUpEmail` is null when there is nothing to send. `earlierSteps` is what
+`sections` holds the sections your own summary instructions name, and is empty
+without them. `followUpEmail` is null when there is nothing to send. `earlierSteps` is what
 this call said about open next steps from earlier calls of the same meeting.
 
 `startedAt` is when you joined; `calendarEvent.scheduledStart` is the

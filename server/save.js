@@ -137,6 +137,10 @@ export function notesTabs(m, audio = {}, myName = "") {
       notes.push(P("Details", { style: "HEADING_2" }));
       for (const k of s.key_points) notes.push(P(`• ${k}`));
     }
+    for (const x of s.sections || []) {
+      notes.push(P(x.title, { style: "HEADING_2" }));
+      for (const k of x.points) notes.push(P(`• ${k}`));
+    }
     if (s.decisions?.length) {
       notes.push(P("Decisions", { style: "HEADING_2" }));
       for (const d of s.decisions) notes.push(P(`• ${d}`));

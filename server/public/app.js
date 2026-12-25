@@ -111,6 +111,7 @@ function notesText(m) {
     "",
     s.tldr || "",
     ...(s.key_points || []).map((p) => `• ${uncited(p)}`),
+    ...(s.sections || []).map((x) => `\n${x.title}:\n${x.points.map((p) => `• ${uncited(p)}`).join("\n")}`),
     s.decisions?.length ? `\nDecisions:\n${s.decisions.map((d) => `• ${uncited(d)}`).join("\n")}` : "",
     s.proposals?.length ? `\nRaised, not decided:\n${s.proposals.map((d) => `• ${uncited(d)}`).join("\n")}` : "",
     m.actionItems?.length
@@ -271,6 +272,8 @@ async function runAction(action, m, opts) {
     if (action === "open") return void (location.hash = `#/m/${m.id}`);
     if (action === "drive") return void window.open(m.saved?.notesUrl, "_blank", "noopener");
     if (action === "txt") return void (location.href = `/api/meetings/${m.id}/export.txt`);
+    if (action === "md") return void (location.href = `/api/meetings/${m.id}/export.md`);
+    if (action === "md-notes") return void (location.href = `/api/meetings/${m.id}/export.md?transcript=0`);
     if (action === "copy-notes") return copyFrom(m, "notes");
     if (action === "copy-transcript") return copyFrom(m, "transcript");
     if (action === "merge") return mergeCaptureDialog(m);
@@ -326,7 +329,9 @@ function actionMenu(m, { compact = true } = {}) {
       <sl-menu-item value="drive" ${m.saved?.notesUrl ? "" : "disabled"}><sl-icon slot="prefix" name="google"></sl-icon>Open notes in Drive</sl-menu-item>
       <sl-menu-item value="copy-notes"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy notes</sl-menu-item>
       <sl-menu-item value="copy-transcript"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy transcript</sl-menu-item>
-      <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download transcript (.txt)</sl-menu-item>
+      <sl-menu-item value="md-notes"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes (.md)</sl-menu-item>
+      <sl-menu-item value="md"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes and transcript (.md)</sl-menu-item>
+      <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download everything as text (.txt)</sl-menu-item>
       <sl-divider></sl-divider>
       <sl-menu-item value="merge"><sl-icon slot="prefix" name="union"></sl-icon>Merge with another capture…</sl-menu-item>
       <sl-menu-item value="delete"><sl-icon slot="prefix" name="trash"></sl-icon>Delete…</sl-menu-item>
@@ -373,6 +378,160 @@ const isCallCapture = (m) => CALLS.includes(m.platform);
 const sourceOf = (m) => (SOURCES[m.platform] && m.platform !== "web" ? SOURCES[m.platform] : "Website");
 const noun = (m) => (isCallCapture(m) ? "meeting" : "capture");
 
+// ------------------------------------------------------------------ before a call
+
+const callTime = (t) => {
+  const d = new Date(t);
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  const day = days === 0 ? "Today" : days === 1 ? "Tomorrow" : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  return `${day}, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+};
+const briefHref = (id) => `#/brief/${encodeURIComponent(id)}`;
+const comingUp = { at: 0, list: [] };
+/** What a brief has to offer, in a few words, for a list of coming calls. */
+const briefHint = (b) =>
+  b.basis === "none"
+    ? "No earlier call with these people"
+    : [b.lastAt ? `last held ${new Date(b.lastAt).toLocaleDateString([], { day: "numeric", month: "short" })}` : "", b.openSteps ? `${b.openSteps} open next step${b.openSteps === 1 ? "" : "s"}` : "no open next steps"].filter(Boolean).join(" · ");
+
+/** Calls coming up, each a link to its brief. Nothing at all when the calendar has none. */
+function comingUpHtml(coming) {
+  if (!coming?.length) return "";
+  return `<section class="panel" style="margin-bottom:18px">
+    <h2 style="margin:0 0 8px">Coming up</h2>
+    ${coming
+      .slice(0, 4)
+      .map(
+        (b) => `<div class="row" style="gap:12px;align-items:baseline;padding:4px 0">
+          <span class="muted small" style="flex:0 0 150px">${b.start_at <= Date.now() ? "Now" : callTime(b.start_at)}</span>
+          <a href="${briefHref(b.id)}" style="flex:0 1 auto"><b>${esc(b.title)}</b></a>
+          <span class="muted small" style="flex:1 1 200px">${esc(briefHint(b))}</span>
+          <a href="${briefHref(b.id)}" class="small">Brief</a>
+        </div>`,
+      )
+      .join("")}
+  </section>`;
+}
+
+/** Notes text whose [mm:ss] times open another capture's transcript at that line. */
+const citedTo = (text, meetingId) =>
+  esc(text).replace(/\s*\[(\d{1,3}:\d{2})\]/g, (_, at) => ` <a class="cite" href="#/m/${esc(meetingId)}/transcript?at=${clockMs(at)}" title="Open the transcript at this line">${clock(clockMs(at))}</a>`);
+
+async function renderBrief(eventId) {
+  view.innerHTML = loading("Putting the brief together…");
+  const b = await api(`/briefs/${encodeURIComponent(eventId)}`);
+  const others = b.people.filter((p) => !p.self);
+  const points = (title, items) =>
+    items?.length ? `<h3>${title}</h3><ul class="points">${items.map((p) => `<li>${citedTo(p, b.last.id)}</li>`).join("")}</ul>` : "";
+  const basis =
+    b.basis === "series"
+      ? `Part of <a href="#/meetings/${b.series.id}">${esc(b.series.name)}</a>, captured ${b.series.count} time${b.series.count === 1 ? "" : "s"}.`
+      : b.basis === "people"
+        ? "Not a recurring meeting ClearNote knows, so this draws on your earlier calls with the same people."
+        : "ClearNote has no earlier call with these people, so there is no history to bring.";
+  view.innerHTML = `
+    <a href="#/" class="small">← Captures</a>
+    <div class="mhead">
+      <div style="flex:1 1 300px">
+        <h1 style="margin:0">${esc(b.event.title)}</h1>
+        <p class="sub" style="margin:4px 0 0">${callTime(b.event.start_at)} to ${new Date(b.event.end_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${basis}</p>
+      </div>
+      <div class="row">
+        <sl-button id="bcopy"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy as Markdown</sl-button>
+        ${b.event.link ? `<sl-button href="${esc(b.event.link)}" target="_blank" rel="noreferrer"><sl-icon slot="prefix" name="calendar-event"></sl-icon>Open in Calendar</sl-button>` : ""}
+      </div>
+    </div>
+    ${b.captured ? `<sl-alert variant="primary" open style="margin:12px 0"><sl-icon slot="icon" name="info-circle"></sl-icon>This call has been captured. <a href="#/m/${esc(b.captured)}">Open the capture</a></sl-alert>` : ""}
+    <div class="grid" style="margin-top:12px">
+      <div class="stack">
+        ${
+          b.openSteps.length || b.olderOpen > 0
+            ? `<section class="panel" id="bopen">
+                <h2 style="margin:0 0 4px">Open next steps</h2>
+                <p class="muted small" style="margin:0 0 8px">${
+                  b.openSteps.length ? "From the last two calls, plus older ones a later call said were still open. Tick off what is done." : "Nothing open from the last two calls."
+                }</p>
+                ${b.openSteps
+                  .map(
+                    (a) => `<div class="ai-item" data-id="${a.id}">
+                      <sl-checkbox></sl-checkbox>
+                      <div><div class="txt">${a.owner ? `<b>${esc(a.owner)}:</b> ` : ""}${esc(a.text)}${a.due ? ` <span class="muted">(due ${esc(a.due)})</span>` : ""}</div>
+                        <div class="muted small">From <a href="#/m/${esc(a.meeting_id)}">${shortDay(a.capturedAt)}</a>${
+                          a.followup ? ` · <b>${STEP_STATUS[a.followup.status] || "Came up"}</b>${a.followup.note ? `: ${esc(a.followup.note)}` : ""}` : ""
+                        }</div></div>
+                    </div>`,
+                  )
+                  .join("")}
+                ${
+                  b.olderOpen > 0
+                    ? `<p class="muted small" style="margin:10px 0 0">${b.olderOpen} older next step${b.olderOpen === 1 ? " is" : "s are"} not ticked off${
+                        b.series ? `: <a href="#/meetings/${b.series.id}">see them all</a>` : ""
+                      }.</p>`
+                    : ""
+                }
+              </section>`
+            : ""
+        }
+        ${
+          b.last
+            ? `<section class="panel">
+                <h2 style="margin:0 0 4px">Last time</h2>
+                <p class="muted small" style="margin:0 0 8px"><a href="#/m/${esc(b.last.id)}">${dayOf(b.last.started_at)}${b.last.title && b.last.title !== b.event.title ? ` · ${esc(b.last.title)}` : ""}</a></p>
+                ${b.last.headline ? `<p style="margin:0 0 6px"><b>${esc(b.last.headline)}</b></p>` : ""}
+                ${b.last.tldr ? `<p style="margin:0">${esc(b.last.tldr)}</p>` : ""}
+                ${!b.last.headline && !b.last.tldr ? `<p class="muted" style="margin:0">That capture has no summary.</p>` : ""}
+                ${points("Decided", b.last.decisions)}
+                ${points("Raised, not decided", b.last.proposals)}
+                ${points("Left open", b.last.open_questions)}
+                ${b.last.next_meeting ? `<p style="margin:12px 0 0"><b>Agreed for this call:</b> ${esc(b.last.next_meeting)}</p>` : ""}
+              </section>`
+            : ""
+        }
+        ${
+          b.earlier.length
+            ? `<section class="panel">
+                <h2 style="margin:0 0 8px">Before that</h2>
+                ${b.earlier.map((c) => `<p style="margin:0 0 6px"><a href="#/m/${esc(c.id)}">${shortDay(c.started_at)}</a> <span class="muted">${esc(c.about || c.title || "")}</span></p>`).join("")}
+              </section>`
+            : ""
+        }
+        ${b.event.description ? `<section class="panel"><h2 style="margin:0 0 8px">From the invitation</h2><div class="mailbody">${esc(b.event.description.replace(/<[^>]+>/g, " "))}</div></section>` : ""}
+      </div>
+      <aside class="stack">
+        <section class="panel">
+          <h2 style="margin:0 0 8px">Who is coming</h2>
+          ${
+            others.length
+              ? others
+                  .map((p) => {
+                    const about = [p.person?.role, p.person?.company].filter(Boolean).join(", ");
+                    return `<div style="margin:0 0 12px">
+                      <div>${p.person ? `<a href="#/people/${p.person.id}"><b>${esc(p.name)}</b></a>` : `<b>${esc(p.name)}</b>`}${p.response === "declined" ? ` <span class="muted small">declined</span>` : ""}</div>
+                      ${about ? `<div class="small">${esc(about)}</div>` : ""}
+                      <div class="muted small">${
+                        p.person?.calls ? `${p.person.calls} call${p.person.calls === 1 ? "" : "s"} together, last ${shortDay(p.person.lastAt)}` : "No call with them captured yet"
+                      }</div>
+                      ${p.person?.notes ? `<div class="small" style="margin-top:4px">${esc(p.person.notes)}</div>` : ""}
+                    </div>`;
+                  })
+                  .join("")
+              : `<p class="muted" style="margin:0">The invitation lists nobody else.</p>`
+          }
+        </section>
+      </aside>
+    </div>`;
+  document.getElementById("bcopy").onclick = async () => {
+    await navigator.clipboard.writeText(b.markdown);
+    notify("Brief copied as Markdown.", "success");
+  };
+  document.getElementById("bopen")?.addEventListener("sl-change", async (e) => {
+    const row = e.target.closest(".ai-item");
+    if (!row) return;
+    row.classList.toggle("done", e.target.checked);
+    await api(`/action-items/${row.dataset.id}`, { method: "PATCH", body: JSON.stringify({ done: e.target.checked }) });
+  });
+}
+
 async function renderList({ q, tag: tagName, person } = {}) {
   view.innerHTML = loading("Loading captures…");
   const params = new URLSearchParams();
@@ -380,6 +539,19 @@ async function renderList({ q, tag: tagName, person } = {}) {
   if (tagName) params.set("tag", tagName);
   if (person) params.set("person", person);
   const [all, everyone] = await Promise.all([api(`/meetings?${params}`), api("/people?sort=meetings")]);
+  // The next few calls this week, each with its brief. Not on a search or a filter.
+  // Shown from the last answer at once and refreshed behind the list, so the list never waits for it.
+  const showComing = !(q || tagName || person);
+  if (showComing && Date.now() - comingUp.at > 60_000) {
+    comingUp.at = Date.now();
+    api("/briefs?days=7")
+      .then((list) => {
+        comingUp.list = list;
+        const box = document.getElementById("comingup");
+        if (box) box.innerHTML = comingUpHtml(list);
+      })
+      .catch(() => {});
+  }
   const picked = person ? person.split(",") : [];
 
   const title = q ? `Results for “${esc(q)}”` : tagName ? `Tagged “${esc(tagName)}” <a href="#/" class="small">clear</a>` : "Captures";
@@ -466,6 +638,7 @@ async function renderList({ q, tag: tagName, person } = {}) {
     </sl-select>`;
 
   view.innerHTML = `
+    <div id="comingup">${showComing ? comingUpHtml(comingUp.list) : ""}</div>
     <div class="row" style="align-items:flex-end;margin-bottom:16px">
       <div style="flex:1 1 300px">
         <h1>${title}</h1>
@@ -723,7 +896,9 @@ async function renderMeeting(id, tabName = "notes") {
         <sl-dropdown placement="bottom-end" hoist id="more">
           <sl-icon-button slot="trigger" name="three-dots" label="More actions"></sl-icon-button>
           <sl-menu>
-            <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download transcript (.txt)</sl-menu-item>
+            <sl-menu-item value="md-notes"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes (.md)</sl-menu-item>
+      <sl-menu-item value="md"><sl-icon slot="prefix" name="markdown"></sl-icon>Download notes and transcript (.md)</sl-menu-item>
+      <sl-menu-item value="txt"><sl-icon slot="prefix" name="download"></sl-icon>Download everything as text (.txt)</sl-menu-item>
             <sl-divider></sl-divider>
             <sl-menu-item value="merge"><sl-icon slot="prefix" name="union"></sl-icon>Merge with another capture…</sl-menu-item>
             <sl-menu-item value="delete"><sl-icon slot="prefix" name="trash"></sl-icon>Delete…</sl-menu-item>
@@ -807,9 +982,10 @@ function notesPanel(m) {
         }
       </section>
       ${
-        s.key_points?.length || s.decisions?.length || s.proposals?.length || s.open_questions?.length
+        s.key_points?.length || s.sections?.length || s.decisions?.length || s.proposals?.length || s.open_questions?.length
           ? `<section class="panel">
               ${s.key_points?.length ? `<h2>Details</h2><ul class="points">${s.key_points.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
+              ${(s.sections || []).map((x) => `<h3>${esc(x.title)}</h3><ul class="points">${x.points.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>`).join("")}
               ${s.decisions?.length ? `<h3>Decisions</h3><ul class="points">${s.decisions.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
               ${s.proposals?.length ? `<h3>Raised, not decided</h3><ul class="points">${s.proposals.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
               ${s.open_questions?.length ? `<h3>Open questions</h3><ul class="points">${s.open_questions.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
@@ -1541,6 +1717,14 @@ async function renderSeries(id) {
   view.innerHTML = loading("Loading meeting…");
   const [s, all] = await Promise.all([api(`/series/${id}`), api("/series")]);
   const others = all.filter((x) => x.id !== s.id);
+  // The next call of this meeting, filled in once the calendar answers.
+  api("/briefs")
+    .then((coming) => {
+      const next = coming.find((b) => b.series?.id === s.id);
+      const box = document.getElementById("snext");
+      if (next && box) box.innerHTML = `<b>Next call:</b> ${next.start_at <= Date.now() ? "now" : callTime(next.start_at)} · <a href="${briefHref(next.id)}">Open the brief</a>`;
+    })
+    .catch(() => {});
   view.innerHTML = `
     <a href="#/meetings" class="small">← Meetings</a>
     <div class="mhead">
@@ -1548,6 +1732,7 @@ async function renderSeries(id) {
         <input class="title" id="sname" value="${esc(s.name)}" aria-label="Meeting name" style="width:100%" />
         <p class="sub" style="margin:4px 0 0">Held ${s.count} times, ${dayOf(s.first)} to ${dayOf(s.last)}${everyText(s.everyDays)}${s.avgLengthMs ? ` · usually ${mins(s.avgLengthMs)}${s.timed > 1 && s.maxLengthMs - s.minLengthMs > 5 * 60000 ? `, from ${mins(s.minLengthMs)} to ${mins(s.maxLengthMs)}` : ""}${s.timed < s.count ? ` (from the ${s.timed} with a known length)` : ""}` : ""}</p>
         ${s.titles.length > 1 ? `<p class="muted small" style="margin:4px 0 0">Captured under: ${s.titles.map(esc).join(" · ")}</p>` : ""}
+        <p style="margin:6px 0 0" id="snext"></p>
       </div>
       <div class="row">
         <sl-button id="smerge" ${others.length ? "" : "disabled"}><sl-icon slot="prefix" name="union"></sl-icon>Merge into…</sl-button>
@@ -1616,6 +1801,14 @@ async function renderSeries(id) {
         </section>
       </div>
       <aside class="stack">
+        <section class="panel stack" id="sstyle">
+          <div>
+            <h2 style="margin:0 0 4px">How to summarise it</h2>
+            <p class="muted small" style="margin:0">Your instructions for this meeting's summaries, in plain words. Name a section and it gets its own heading. Used for summaries ClearNote writes from now on, not ones Google Meet writes.</p>
+          </div>
+          <sl-textarea id="sstyletext" rows="5" resize="auto" placeholder="For example: Add a Scorecard section with every number reported and who owns it, and an Issues section with each problem raised and how it was left." value="${esc(s.summaryStyle)}"></sl-textarea>
+          <div class="row"><sl-button id="sstylesave" variant="primary" size="small" disabled>Save</sl-button><span class="muted small" id="sstylestate">${s.summaryStyle ? "In use" : "None set: the standard summary is used"}</span></div>
+        </section>
         <section class="panel">
           <h2>Who comes</h2>
           ${
@@ -1664,6 +1857,24 @@ async function renderSeries(id) {
     row.classList.toggle("done", e.target.checked);
     await api(`/action-items/${row.dataset.id}`, { method: "PATCH", body: JSON.stringify({ done: e.target.checked }) });
   });
+  const styleText = document.getElementById("sstyletext");
+  const styleSave = document.getElementById("sstylesave");
+  let savedStyle = s.summaryStyle;
+  styleText.addEventListener("sl-input", () => (styleSave.disabled = styleText.value.trim() === savedStyle));
+  styleSave.onclick = async () => {
+    styleSave.loading = true;
+    try {
+      savedStyle = (await api(`/series/${s.id}`, { method: "PATCH", body: JSON.stringify({ summaryStyle: styleText.value }) })).summaryStyle;
+      styleText.value = savedStyle;
+      styleSave.disabled = true;
+      document.getElementById("sstylestate").textContent = savedStyle ? "In use" : "None set: the standard summary is used";
+      notify(savedStyle ? "Saved. The next summary of this meeting follows it." : "Cleared. The standard summary is used.", "success");
+    } catch (err) {
+      notify(err.message, "danger");
+    } finally {
+      styleSave.loading = false;
+    }
+  };
   const name = document.getElementById("sname");
   name.onchange = async () => {
     if (!name.value.trim()) return void (name.value = s.name);
@@ -3102,6 +3313,7 @@ function route() {
     const at = new URLSearchParams(location.hash.split("?")[1] || "").get("at");
     return show(renderMeeting(rest[0], rest[1] || "notes").then(() => (at != null && Number.isFinite(Number(at)) ? goToLine(Number(at)) : null)));
   }
+  if (part === "brief" && rest[0]) return show(renderBrief(decodeURIComponent(rest.join("/"))));
   if (part === "meetings" && rest[0]) return show(renderSeries(rest[0]));
   if (part === "meetings") return show(renderSeriesList());
   if (part === "actions") return show(renderActions());

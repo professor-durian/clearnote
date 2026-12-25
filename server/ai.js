@@ -273,6 +273,9 @@ const Analysis = z.object({
     proposals: z.array(Point).describe("Ideas, options and suggestions raised but not agreed to. Never repeats a decision. Empty if none."),
     open_questions: z.array(Point).describe("Questions raised and left unresolved"),
     next_meeting: z.string().nullable().describe("Agreed follow-up or next session, else null"),
+    sections: z
+      .array(z.object({ title: z.string().describe("The section's name, as the reader's instructions give it"), points: z.array(Point) }))
+      .describe("Extra sections the reader's own instructions ask for by name, in their order. Empty when they ask for none."),
   }),
   action_items: z.array(
     z.object({
@@ -477,7 +480,7 @@ export async function analyzeMeeting(meeting, segments, template, context = {}) 
   if (!segments.length) throw new Error("nothing to analyze: the transcript is empty");
 
   const system = template
-    ? `${SYSTEM}\n\nThe reader asked for this summary shape — follow it:\n${template}`
+    ? `${SYSTEM}\n\n# The reader's own instructions for this summary\nFollow them. Where they name sections the standard fields don't cover, return each in \`sections\` under the name they give it, cited like any other point, and leave out a section the call said nothing about. They change what the summary covers and how it is put, never the rules above on sources and on what counts as decided.\n\n${template}`
     : SYSTEM;
 
   const userText = `${header(meeting, segments, context)}\n\n--- transcript ---\n${renderTranscript(segments)}`;
@@ -537,6 +540,9 @@ export function shapeAnalysis(parsed, segments, earlier = []) {
       decisions: points(s.decisions),
       proposals: points(s.proposals),
       open_questions: points(s.open_questions),
+      sections: (s.sections || [])
+        .map((x) => ({ title: String(x.title || "").trim(), points: points(x.points) }))
+        .filter((x) => x.title && x.points.length),
       next_meeting: s.next_meeting,
       follow_up: mail?.body?.trim() ? { subject: String(mail.subject || "").trim(), body: mail.body.trim() } : null,
     },

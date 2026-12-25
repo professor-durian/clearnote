@@ -29,6 +29,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS series_merged (from_uid TEXT PRIMARY KEY, in
   // A summary across the meeting's captures, written when you ask for one.
   if (!sc.includes("summary_json")) db.exec(`ALTER TABLE series ADD COLUMN summary_json TEXT`);
   if (!sc.includes("summary_at")) db.exec(`ALTER TABLE series ADD COLUMN summary_at INTEGER`);
+  // Your own instructions for how this meeting's calls are summarised.
+  if (!sc.includes("summary_style")) db.exec(`ALTER TABLE series ADD COLUMN summary_style TEXT`);
+  if (!sc.includes("summary_style_at")) db.exec(`ALTER TABLE series ADD COLUMN summary_style_at INTEGER NOT NULL DEFAULT 0`);
   for (const r of db.prepare(`SELECT id FROM series WHERE uid IS NULL`).all()) db.prepare(`UPDATE series SET uid = ? WHERE id = ?`).run(randomUUID(), r.id);
 }
 {
@@ -173,6 +176,7 @@ export function getSeries(id) {
   return {
     id: s.id,
     name: s.name,
+    summaryStyle: s.summary_style || "",
     summary,
     newSince: summary ? rows.filter((r) => r.started_at > (summary.through || 0)).length : 0,
     everyDays: gaps.length >= 2 ? gaps[Math.floor(gaps.length / 2)] : null,
@@ -224,6 +228,16 @@ export function renameSeries(id, name) {
   db.prepare(`INSERT OR IGNORE INTO series_keys (key, series_id) VALUES (?, ?)`).run(titleKey(n), id);
 }
 
+/** How this meeting's calls are to be summarised, in your words. Empty clears it. */
+export function setSeriesStyle(id, text) {
+  const t = String(text || "").trim().slice(0, 4000);
+  db.prepare(`UPDATE series SET summary_style = ?, summary_style_at = ? WHERE id = ?`).run(t || null, Date.now(), id);
+}
+
+/** The instructions that apply to one capture: its meeting's, or none. */
+export const styleFor = (meetingId) =>
+  db.prepare(`SELECT s.summary_style v FROM meetings m JOIN series s ON s.id = m.series_id WHERE m.id = ?`).get(meetingId)?.v || "";
+
 /** Fold one meeting into another: its captures, and the names that route to it. */
 export const mergeSeries = db.transaction((fromId, intoId) => {
   if (Number(fromId) === Number(intoId)) throw new Error("Pick a different meeting to merge into.");
@@ -233,6 +247,9 @@ export const mergeSeries = db.transaction((fromId, intoId) => {
   if (uid(fromId) && uid(intoId)) db.prepare(`INSERT OR REPLACE INTO series_merged (from_uid, into_uid) VALUES (?, ?)`).run(uid(fromId), uid(intoId));
   db.prepare(`UPDATE meetings SET series_id = ? WHERE series_id = ?`).run(intoId, fromId);
   db.prepare(`UPDATE series_keys SET series_id = ? WHERE series_id = ?`).run(intoId, fromId);
+  // Summary instructions come along when the meeting kept has none of its own.
+  const style = db.prepare(`SELECT summary_style v FROM series WHERE id = ?`).get(fromId)?.v;
+  if (style && !db.prepare(`SELECT summary_style v FROM series WHERE id = ?`).get(intoId)?.v) setSeriesStyle(intoId, style);
   db.prepare(`DELETE FROM series WHERE id = ?`).run(fromId);
 });
 
@@ -399,12 +416,14 @@ const STOP = new Set("what when where which about there their they them this tha
 
 /** This computer's meetings, in the form that travels: uids, not local ids. */
 export function seriesShared() {
-  const list = db.prepare(`SELECT id, uid, name, name_at, created_at, summary_json, summary_at FROM series`).all().map((r) => ({
+  const list = db.prepare(`SELECT id, uid, name, name_at, created_at, summary_json, summary_at, summary_style, summary_style_at FROM series`).all().map((r) => ({
     uid: r.uid,
     name: r.name,
     nameAt: r.name_at,
     createdAt: r.created_at,
     summary: r.summary_json ? { v: r.summary_json, at: r.summary_at || 0 } : null,
+    // Sent only once set (or cleared) by hand; "" with a time means cleared.
+    ...(r.summary_style_at ? { style: { v: r.summary_style || "", at: r.summary_style_at } } : {}),
     keys: db.prepare(`SELECT key FROM series_keys WHERE series_id = ? ORDER BY key`).all(r.id).map((k) => k.key),
   }));
   const merged = Object.fromEntries(db.prepare(`SELECT from_uid, into_uid FROM series_merged`).all().map((r) => [r.from_uid, r.into_uid]));
@@ -432,8 +451,9 @@ export function mergeShared(a, b) {
   for (const s of [...(a?.list || []), ...(b?.list || [])]) {
     const uid = follow(merged, s.uid);
     const cur = byUid.get(uid);
-    if (!cur) byUid.set(uid, { uid, name: s.name, nameAt: s.nameAt || 0, createdAt: s.createdAt || 0, summary: s.summary || null, keys: [...(s.keys || [])] });
+    if (!cur) byUid.set(uid, { uid, name: s.name, nameAt: s.nameAt || 0, createdAt: s.createdAt || 0, summary: s.summary || null, ...(s.style ? { style: s.style } : {}), keys: [...(s.keys || [])] });
     else {
+      if (s.style && (s.style.at || 0) > (cur.style?.at || 0)) cur.style = s.style;
       // The summary written last is the one both computers show.
       if (s.summary && (s.summary.at || 0) > (cur.summary?.at || 0)) cur.summary = s.summary;
       if ((s.nameAt || 0) > cur.nameAt) Object.assign(cur, { name: s.name, nameAt: s.nameAt });
@@ -453,6 +473,7 @@ export function mergeShared(a, b) {
         else if (o !== s) {
           merged[s.uid] = o.uid;
           if (s.nameAt > o.nameAt) Object.assign(o, { name: s.name, nameAt: s.nameAt });
+          if (s.style && (s.style.at || 0) > (o.style?.at || 0)) o.style = s.style;
           o.keys = [...new Set([...o.keys, ...s.keys])];
           byUid.delete(s.uid);
           again = true;
@@ -489,6 +510,8 @@ export const applyShared = db.transaction((shared) => {
     if (!id) id = db.prepare(`INSERT INTO series (name, created_at, uid, name_at) VALUES (?, ?, ?, ?)`).run(s.name, s.createdAt || Date.now(), s.uid, s.nameAt || 0).lastInsertRowid;
     else db.prepare(`UPDATE series SET name = ?, name_at = ?, created_at = MIN(created_at, ?) WHERE id = ?`).run(s.name, s.nameAt || 0, s.createdAt || Date.now(), id);
     if (s.summary) db.prepare(`UPDATE series SET summary_json = ?, summary_at = ? WHERE id = ? AND COALESCE(summary_at, 0) < ?`).run(s.summary.v, s.summary.at, id, s.summary.at);
+    // Only a newer one replaces what is here: a computer on older code sends none, and that clears nothing.
+    if (s.style) db.prepare(`UPDATE series SET summary_style = ?, summary_style_at = ? WHERE id = ? AND summary_style_at < ?`).run(s.style.v || null, s.style.at, id, s.style.at);
     for (const k of s.keys || []) db.prepare(`INSERT INTO series_keys (key, series_id) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET series_id = excluded.series_id`).run(k, id);
   }
   for (const [meetingId, p] of Object.entries(shared.placed || {})) {

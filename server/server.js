@@ -25,6 +25,7 @@ import * as google from "./google.js";
 import * as drive from "./drive.js";
 import { analyzeMeeting, askMeeting, askSeries, summarizeSeries, aiConfigured, providerOrder, testProvider, listModels } from "./ai.js";
 import * as series from "./series.js";
+import { briefFor, upcomingBriefs } from "./brief.js";
 import * as config from "./config.js";
 import { listDirs, makeDir } from "./folders.js";
 import { usageReport, meetingUsage } from "./usage.js";
@@ -33,7 +34,7 @@ import * as rules from "./rules.js";
 import { fixMeetingNames } from "./names.js";
 import { combineCaptures, mergeCandidates } from "./combine.js";
 import { nameSpeakers, applyVoiceNames, setAttended, speakerState, voiceLabels, invitedOthers } from "./whois.js";
-import { toText, filenameFor } from "./export.js";
+import { toText, toMarkdown, filenameFor } from "./export.js";
 import { registerAudioRoutes, processAudio, audioFields, resumePending, deleteAudio, onAudioDone } from "./audio.js";
 import { saveMeeting, scheduleSave, exportStatus, fillName, PART_KEYS } from "./save.js";
 import { meetingDynamics, personDynamics } from "./dynamics.js";
@@ -399,8 +400,11 @@ app.post(
 app.patch(
   "/api/series/:id",
   wrap((req, res) => {
-    series.renameSeries(Number(req.params.id), req.body?.name);
-    res.json(series.getSeries(Number(req.params.id)));
+    const id = Number(req.params.id);
+    if (!series.getSeries(id)) return res.status(404).json({ error: "That meeting no longer exists." });
+    if ("name" in (req.body || {})) series.renameSeries(id, req.body.name);
+    if ("summaryStyle" in (req.body || {})) series.setSeriesStyle(id, req.body.summaryStyle);
+    res.json(series.getSeries(id));
   }),
 );
 app.post(
@@ -678,6 +682,17 @@ app.post(
 
 app.get("/api/calendar/upcoming", wrap((_req, res) => res.json(upcomingEvents(12))));
 
+// Before a call: last time, what is still open, who is coming. Made from saved data, no AI call.
+app.get("/api/briefs", wrap((req, res) => res.json(upcomingBriefs({ days: Math.min(Number(req.query.days) || 7, 31) }))));
+app.get(
+  "/api/briefs/:eventId",
+  wrap((req, res) => {
+    const b = briefFor(req.params.eventId);
+    if (!b) return res.status(404).json({ error: "No such calendar event. It may have been cancelled or moved." });
+    res.json(b);
+  }),
+);
+
 /** The events this meeting could belong to, best first, for the picker. */
 app.get(
   "/api/meetings/:id/match-candidates",
@@ -931,7 +946,8 @@ async function summarizeOnly(meetingId, template) {
     earlier: earlierSteps(meetingId),
   };
   try {
-    const analysis = await analyzeMeeting(meeting, segments, template, context);
+    // Instructions given with this request, else the ones set on its recurring meeting.
+    const analysis = await analyzeMeeting(meeting, segments, template || series.styleFor(meetingId), context);
     // Recorded with the summary: which transcript it was written from.
     saveAnalysis(meetingId, { ...analysis, source: { audio: "enhanced", captions: "captions", google: "google" }[picked.source] || "captions" });
     db.prepare(`UPDATE meetings SET summary_basis = ? WHERE id = ?`).run(summaryBasis(meetingId), meetingId);
@@ -1039,6 +1055,18 @@ app.get(
     res.set("content-type", "text/plain; charset=utf-8");
     res.set("content-disposition", `attachment; filename="${filenameFor(m)}"`);
     res.send(toText(m));
+  }),
+);
+
+// The same as Markdown. ?transcript=0 leaves the transcript out: notes only.
+app.get(
+  "/api/meetings/:id/export.md",
+  wrap((req, res) => {
+    const m = getMeeting(req.params.id);
+    if (!m) return res.status(404).json({ error: "unknown meeting" });
+    res.set("content-type", "text/markdown; charset=utf-8");
+    res.set("content-disposition", `attachment; filename="${filenameFor(m, "md")}"`);
+    res.send(toMarkdown(m, { transcript: req.query.transcript !== "0" }));
   }),
 );
 

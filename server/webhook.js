@@ -110,6 +110,7 @@ export function meetingPayload(id) {
           keyPoints: s.key_points || [],
           decisions: s.decisions || [],
           proposals: s.proposals || [],
+          sections: s.sections || [],
           openQuestions: s.open_questions || [],
           followUpEmail: s.follow_up || null,
         }
