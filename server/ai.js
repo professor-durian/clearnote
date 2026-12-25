@@ -6,7 +6,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
 import * as config from "./config.js";
-import { PRICES, recordUsage } from "./usage.js";
+import { learnPrice, priceOf, recordUsage } from "./usage.js";
 
 // Two providers: Anthropic directly, or OpenRouter. Keys are pasted in the
 // dashboard's Settings (or set in the environment). One is primary; if it
@@ -49,7 +49,62 @@ export function aiConfigured() {
   return providerOrder().length > 0;
 }
 
-const modelFor = (provider) => config.get(provider === "openrouter" ? "openrouterModel" : "anthropicModel");
+/** The model as chosen in Settings: a model's name, or "the newest Opus". */
+const savedModel = (provider) => config.get(provider === "openrouter" ? "openrouterModel" : "anthropicModel");
+
+let newestOpusId = null; // the newest Opus last found on Anthropic's list
+
+let opusIds = []; // every Opus on that list, newest first
+
+/** The Opus models on Anthropic's list (see anthropicModels) that can write a summary, newest first. */
+export function opusNewestFirst(models) {
+  return models
+    .filter((m) => /^claude-opus-/.test(m.id) && m.structured !== false)
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) || b.id.localeCompare(a.id, undefined, { numeric: true }))
+    .map((m) => m.id);
+}
+
+/** The newest Opus among models from Anthropic's list, or null. */
+export const newestOpus = (models) => opusNewestFirst(models)[0] || null;
+
+/** The model to send to Anthropic: the saved one, or the newest Opus on its list right now. */
+async function anthropicModel() {
+  const saved = savedModel("anthropic");
+  if (saved !== config.NEWEST_OPUS) return saved;
+  try {
+    const ids = opusNewestFirst(await cachedModels("anthropic"));
+    if (ids.length) [opusIds, newestOpusId] = [ids, ids[0]];
+  } catch (err) {
+    // The list couldn't be read just now: carry on with the one found last time.
+    if (!newestOpusId) throw new Error(`couldn't read Anthropic's list of models to find the newest Opus: ${err.message}`);
+  }
+  if (!newestOpusId) throw new Error("Anthropic's list of models has no Opus on it");
+  return newestOpusId;
+}
+
+/**
+ * Send to Anthropic on the chosen model. When the choice is "the newest Opus"
+ * and the newest one turns the request down outright (a new model can stop
+ * accepting something the one before it took), the Opus before it is used and
+ * the log says so: a new release must not stop summaries being written.
+ */
+async function anthropicSend(method, params) {
+  const model = await anthropicModel();
+  try {
+    return await client().messages[method]({ model, ...params });
+  } catch (err) {
+    const older = savedModel("anthropic") === config.NEWEST_OPUS && [400, 404].includes(err.status) ? opusIds[opusIds.indexOf(model) + 1] : null;
+    if (!older) throw err;
+    console.warn(`[clearnote] ${model} turned the request down (${err.message}); using ${older} instead`);
+    return client().messages[method]({ model: older, ...params });
+  }
+}
+
+/** For the spending log: the model a provider was, or would have been, asked for. */
+const modelFor = (provider) => {
+  const saved = savedModel(provider);
+  return saved === config.NEWEST_OPUS ? newestOpusId || saved : saved;
+};
 
 /**
  * Try each provider in order. Every attempt, successful or not, goes in the
@@ -100,17 +155,27 @@ const modelCache = {};
 async function anthropicModels() {
   const out = [];
   for await (const m of client().models.list()) {
-    const p = PRICES[m.id];
     out.push({
       id: m.id,
       name: m.display_name || m.id,
-      inPerM: p ? p[0] : null,
-      outPerM: p ? p[1] : null,
+      createdAt: m.created_at || null,
       structured: m.capabilities?.structured_outputs?.supported !== false,
     });
   }
-  return out;
+  // A model newer than the price table: OpenRouter lists Anthropic's models at
+  // Anthropic's prices, and its list needs no key.
+  if (out.some((m) => !priceOf(m.id))) {
+    const theirs = await openRouterModels().catch(() => []);
+    for (const m of out) {
+      const t = priceOf(m.id) ? null : theirs.find((x) => x.id === openRouterIdOf(m.id));
+      if (t && t.inPerM != null && t.outPerM != null) learnPrice(m.id, [t.inPerM, t.outPerM, t.cacheReadPerM ?? t.inPerM / 10, t.cacheWritePerM ?? t.inPerM * 1.25]);
+    }
+  }
+  return out.map((m) => ({ ...m, inPerM: priceOf(m.id)?.[0] ?? null, outPerM: priceOf(m.id)?.[1] ?? null }));
 }
+
+/** OpenRouter's name for an Anthropic model: claude-opus-5-6 -> anthropic/claude-opus-5.6. */
+export const openRouterIdOf = (id) => `anthropic/${id.replace(/-(\d+)-(\d+)$/, "-$1.$2")}`;
 
 async function openRouterModels() {
   const res = await fetch("https://openrouter.ai/api/v1/models", {
@@ -126,14 +191,15 @@ async function openRouterModels() {
       // OpenRouter prices are dollars per token, as strings.
       inPerM: m.pricing?.prompt != null ? Number(m.pricing.prompt) * 1e6 : null,
       outPerM: m.pricing?.completion != null ? Number(m.pricing.completion) * 1e6 : null,
+      cacheReadPerM: m.pricing?.input_cache_read != null ? Number(m.pricing.input_cache_read) * 1e6 : null,
+      cacheWritePerM: m.pricing?.input_cache_write != null ? Number(m.pricing.input_cache_write) * 1e6 : null,
       structured: true,
     }))
     // Router placeholders are priced -1; ":batch" variants answer hours later.
     .filter((m) => !(m.inPerM < 0) && !m.id.endsWith(":batch"));
 }
 
-/** Models the provider offers now, plus whether the saved choice is among them. */
-export async function listModels(provider) {
+async function cachedModels(provider) {
   const key = provider === "openrouter" ? config.get("openrouterKey") : config.get("anthropicKey");
   const cached = modelCache[provider];
   if (!cached || cached.key !== key || Date.now() - cached.at > 60 * 60 * 1000) {
@@ -141,8 +207,23 @@ export async function listModels(provider) {
     const models = provider === "openrouter" ? await openRouterModels() : await anthropicModels();
     modelCache[provider] = { at: Date.now(), key, models };
   }
-  const models = modelCache[provider].models;
-  const current = modelFor(provider);
+  return modelCache[provider].models;
+}
+
+/** The list with "the newest Opus" as its first choice, named for the model it means today. */
+export function withNewestOpus(provider, models) {
+  if (provider === "openrouter") {
+    const alias = models.find((m) => m.id === config.OPENROUTER_NEWEST_OPUS);
+    return alias ? [{ ...alias, name: "Newest Opus, automatically" }, ...models.filter((m) => m !== alias)] : models;
+  }
+  const newest = models.find((m) => m.id === newestOpus(models));
+  return newest ? [{ ...newest, id: config.NEWEST_OPUS, name: `Newest Opus, automatically (now ${newest.name})` }, ...models] : models;
+}
+
+/** Models the provider offers now, plus whether the saved choice is among them. */
+export async function listModels(provider) {
+  const models = withNewestOpus(provider, await cachedModels(provider));
+  const current = savedModel(provider);
   return { models, current, available: models.some((m) => m.id === current) };
 }
 
@@ -161,8 +242,7 @@ export async function testProvider(name) {
   }
   if (!hasAnthropic()) throw new Error("no Anthropic key set");
   try {
-    const r = await client().messages.create({
-      model: config.get("anthropicModel"),
+    const r = await anthropicSend("create", {
       max_tokens: 64,
       output_config: { effort: "low" },
       messages: [{ role: "user", content: "Reply with OK." }],
@@ -172,18 +252,26 @@ export async function testProvider(name) {
     recordUsage({ task: "test", provider: "anthropic", model: modelFor("anthropic"), error: err.message });
     throw err;
   }
-  return { ok: true, model: config.get("anthropicModel") };
+  return { ok: true, model: modelFor("anthropic") };
 }
 
 // Every field is required and nullable: strict JSON schemas do not take
 // optional keys, and a null reads more clearly than an invented value.
+const AT = "The [mm:ss] at the start of the one transcript line that best supports it, copied from that line. Null when no single line does.";
+// One line of the notes, with the transcript line it rests on.
+const Point = z.object({
+  text: z.string().describe("One sentence, with no timestamp in it"),
+  at: z.string().nullable().describe(AT),
+});
+
 const Analysis = z.object({
   summary: z.object({
     headline: z.string().describe("One sentence a reader can scan in the meeting list"),
     tldr: z.string().describe("Two to four sentences on what happened and what it means"),
-    key_points: z.array(z.string()).describe("The substantive points, in the order discussed"),
-    decisions: z.array(z.string()).describe("Decisions actually made. Empty if none were."),
-    open_questions: z.array(z.string()).describe("Questions raised and left unresolved"),
+    key_points: z.array(Point).describe("The substantive points, in the order discussed"),
+    decisions: z.array(Point).describe("Decisions actually made: agreed to by the people they concern. Empty if none were."),
+    proposals: z.array(Point).describe("Ideas, options and suggestions raised but not agreed to. Never repeats a decision. Empty if none."),
+    open_questions: z.array(Point).describe("Questions raised and left unresolved"),
     next_meeting: z.string().nullable().describe("Agreed follow-up or next session, else null"),
   }),
   action_items: z.array(
@@ -193,8 +281,26 @@ const Analysis = z.object({
       due: z.string().nullable().describe("Due date as stated, ISO where possible, else null"),
       priority: z.enum(["high", "medium", "low"]),
       quote: z.string().nullable().describe("The short line in the transcript it came from"),
+      at: z.string().nullable().describe(AT),
     }),
   ),
+  earlier_items: z
+    .array(
+      z.object({
+        ref: z.string().describe("The earlier next step's label, e.g. E3"),
+        status: z.enum(["done", "still_open", "dropped"]),
+        note: z.string().nullable().describe("One short sentence on where it stands, in the speakers' words. Null if 'done' says it all."),
+        at: z.string().nullable().describe(AT),
+      }),
+    )
+    .describe("Only the earlier next steps this call speaks to. Empty when none are listed or none came up."),
+  follow_up_email: z
+    .object({
+      subject: z.string(),
+      body: z.string().describe("Plain text with line breaks. No greeting by name, no signature, nothing in brackets to fill in."),
+    })
+    .nullable()
+    .describe("A short email the person who recorded the call could send to the others on it. Null when there is nothing to follow up."),
   insights: z.array(
     z.object({
       kind: z
@@ -242,23 +348,79 @@ Rules:
 - People are often called by a short form of their name ("Cam" for Cameron):
   match it to the full name on the list.
 - Write plainly, in the participants' own vocabulary. No corporate filler.
-- Insights are notable moments, not a second summary. Return none rather than padding.`;
+- Insights are notable moments, not a second summary. Return none rather than padding.
+
+Every point can be checked:
+- Each key point, decision, proposal, open question and action item carries the
+  timestamp of the transcript line that best supports it, copied exactly as it
+  is written at the start of that line. Resting on several lines, give the
+  clearest. If you cannot point to a line, give null: the reader will click it,
+  and a wrong timestamp is worse than none.
+- A decision is something the people it concerns agreed to, in the transcript.
+  An idea, option or suggestion raised without that agreement is a proposal,
+  however firmly it was put. In doubt, it is a proposal.
+
+Earlier next steps:
+- When next steps still open from earlier calls are listed (E1, E2, …), report in
+  earlier_items only the ones this call speaks to: done (someone says it was
+  done), still_open (it came up and isn't finished: say where it stands) or
+  dropped (the people agree it is no longer needed). A step the call never
+  mentions is left out. Silence is not evidence either way.
+- An earlier step that is simply still open goes in earlier_items, not again in
+  action_items. It becomes a new action item only if it was changed: a new
+  owner, a new date, a different task.
+
+The follow-up email:
+- Written as the person who recorded the call, to the others on it: what was
+  agreed, who does what by when, what is still to settle. A few short lines or
+  a short list, in the language and vocabulary of the call, nothing that was
+  not said. No greeting by name, no signature, no brackets to fill in.
+- Null when there is nothing to send: no decisions and no next steps, or nobody
+  else was on the call.`;
+
+const clockOf = (ms) => {
+  const t = Math.max(0, Math.round(ms / 1000));
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+};
+
+/** "12:05", "[72:10]" or "1:12:10" as milliseconds into the call, else null. */
+export function clockMs(at) {
+  const m = String(at ?? "").match(/(?:(\d{1,2}):)?(\d{1,3}):(\d{2})(?!\d)/);
+  if (!m) return null;
+  return ((Number(m[1] || 0) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000;
+}
+
+/**
+ * The transcript line a cited time points at: the line whose own timestamp it
+ * is, else the line being said at that moment. Null when it matches neither,
+ * so a time the model made up is never shown as a source.
+ */
+export function citedLine(at, segments) {
+  const ms = clockMs(at);
+  if (ms == null) return null;
+  const want = clockOf(ms);
+  const exact = segments.find((s) => clockOf(s.start_ms) === want);
+  if (exact) return exact;
+  return segments.find((s) => s.start_ms <= ms && ms <= Math.max(s.end_ms ?? 0, s.start_ms) + 2000) || null;
+}
+
+/** A point as it is stored and shown: its text, then the checked [mm:ss] of its source line. */
+export function cite(point, segments) {
+  const text = String(point?.text ?? "").replace(/\s*\[\d{1,3}:\d{2}\]\s*$/, "").trim();
+  const line = citedLine(point?.at, segments);
+  return line ? `${text} [${clockOf(line.start_ms)}]` : text;
+}
 
 /** `[12:05] Ada: text` — timestamps let the dashboard jump into the transcript. */
 export function renderTranscript(segments) {
-  const clock = (ms) => {
-    const t = Math.max(0, Math.round(ms / 1000));
-    const pad = (n) => String(n).padStart(2, "0");
-    return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
-  };
-  return segments.map((s) => `[${clock(s.start_ms)}] ${s.speaker}: ${s.text}`).join("\n");
+  return segments.map((s) => `[${clockOf(s.start_ms)}] ${s.speaker}: ${s.text}`).join("\n");
 }
 
 export function header(meeting, segments, context = {}) {
   const mins = meeting.ended_at
     ? Math.round((meeting.ended_at - meeting.started_at) / 60000)
     : null;
-  const { event, attendees = [], profiles = [], present = null, absent = [] } = context;
+  const { event, attendees = [], profiles = [], present = null, absent = [], earlier = [] } = context;
   // Who was actually there, with how much each said: a summary that knows who
   // led the call doesn't have to call them "the organiser".
   const there = present?.length
@@ -295,6 +457,11 @@ export function header(meeting, segments, context = {}) {
     there || invited,
     away,
     known,
+    earlier.length
+      ? `Next steps still open from earlier calls of this same meeting, newest first:\n${earlier
+          .map((e, i) => `E${i + 1} (${e.day}) ${e.owner ? `${e.owner}: ` : ""}${e.text}${e.due ? ` (due ${e.due})` : ""}${e.note ? ` [last heard: ${e.note}]` : ""}`)
+          .join("\n")}`
+      : null,
     `Transcript lines: ${segments.length}`,
   ]
     .filter(Boolean)
@@ -317,8 +484,7 @@ export async function analyzeMeeting(meeting, segments, template, context = {}) 
 
   const { parsed, usage } = await withFallback("summary", {
     anthropic: async () => {
-      const response = await client().messages.parse({
-        model: config.get("anthropicModel"),
+      const response = await anthropicSend("parse", {
         max_tokens: 16000,
         system,
         thinking: { type: "adaptive" },
@@ -349,12 +515,43 @@ export async function analyzeMeeting(meeting, segments, template, context = {}) 
     },
   }, meeting.id);
 
+  return { ...shapeAnalysis(parsed, segments, context.earlier), usage };
+}
+
+/**
+ * The model's answer as the rest of ClearNote uses it. Points stay plain
+ * strings (so saved notes, exports and another computer on older code read
+ * them unchanged), each ending in the [mm:ss] of its source line when that
+ * line exists. Earlier next steps come back by their row, not their label.
+ */
+export function shapeAnalysis(parsed, segments, earlier = []) {
+  const s = parsed.summary;
+  const points = (list) => (list || []).map((p) => cite(p, segments)).filter(Boolean);
+  const mail = parsed.follow_up_email;
+  const seen = new Set();
   return {
-    summary: parsed.summary,
-    actionItems: parsed.action_items,
+    summary: {
+      headline: s.headline,
+      tldr: s.tldr,
+      key_points: points(s.key_points),
+      decisions: points(s.decisions),
+      proposals: points(s.proposals),
+      open_questions: points(s.open_questions),
+      next_meeting: s.next_meeting,
+      follow_up: mail?.body?.trim() ? { subject: String(mail.subject || "").trim(), body: mail.body.trim() } : null,
+    },
+    actionItems: (parsed.action_items || []).map(({ at, ...a }) => ({ ...a, atMs: citedLine(at, segments)?.start_ms ?? null })),
+    earlier: (parsed.earlier_items || [])
+      .map((e) => {
+        const item = earlier[Number(String(e.ref).replace(/\D/g, "")) - 1];
+        if (!item || seen.has(item.id)) return null;
+        seen.add(item.id);
+        const line = citedLine(e.at, segments);
+        return { id: item.id, status: e.status, note: e.note?.trim() || null, at: line ? clockOf(line.start_ms) : null };
+      })
+      .filter(Boolean),
     insights: parsed.insights,
     tags: parsed.tags.map((t) => t.toLowerCase().trim()).filter(Boolean),
-    usage,
   };
 }
 
@@ -426,8 +623,7 @@ names, figures and dates from the record, no filler.`;
 export async function summarizeSeries(context) {
   const { parsed, usage } = await withFallback("meeting summary", {
     anthropic: async () => {
-      const response = await client().messages.parse({
-        model: config.get("anthropicModel"),
+      const response = await anthropicSend("parse", {
         max_tokens: 8000,
         system: SERIES_SUMMARY_SYSTEM,
         thinking: { type: "adaptive" },
@@ -482,8 +678,7 @@ export async function whoIsSpeaking(context, meetingId = null) {
     "naming speakers",
     {
       anthropic: async () => {
-        const response = await client().messages.parse({
-          model: config.get("anthropicModel"),
+        const response = await anthropicSend("parse", {
           max_tokens: 4000,
           system: WHO_SYSTEM,
           thinking: { type: "adaptive" },
@@ -538,8 +733,7 @@ question. Cite the timestamp in brackets when you refer to a specific moment.
 Be brief — a couple of sentences unless more is genuinely needed.`;
 
 async function askAnthropic(transcript, question, history, system = ASK_SYSTEM) {
-  const response = await client().messages.create({
-    model: config.get("anthropicModel"),
+  const response = await anthropicSend("create", {
     max_tokens: 4000,
     thinking: { type: "adaptive" },
     output_config: { effort: "medium" },

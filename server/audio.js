@@ -48,6 +48,14 @@ CREATE TABLE IF NOT EXISTS audio_tracks (
   if (!tcols.includes("voices_json")) db.exec(`ALTER TABLE audio_tracks ADD COLUMN voices_json TEXT`);
 }
 
+// Repair captures saved with an end before their start (closeMeeting now
+// refuses that): end them where their captions or audio stopped.
+db.exec(`
+  UPDATE meetings SET ended_at = started_at + MAX(1000,
+      COALESCE((SELECT MAX(end_ms) FROM segments s WHERE s.meeting_id = meetings.id), 0),
+      COALESCE((SELECT MAX(end_ms) FROM audio_tracks t WHERE t.meeting_id = meetings.id), 0))
+   WHERE ended_at IS NOT NULL AND ended_at < started_at`);
+
 const getTrack = db.prepare(`SELECT * FROM audio_tracks WHERE meeting_id = ? AND track = ?`);
 const tracksOf = db.prepare(`SELECT * FROM audio_tracks WHERE meeting_id = ? ORDER BY track`);
 const setStatus = db.prepare(`UPDATE meetings SET audio_status = ?, audio_error = ? WHERE id = ?`);

@@ -61,7 +61,7 @@ async function api(path, body, method = "POST") {
     headers: { "content-type": "application/json", "x-clearnote-token": token || "" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${await res.text()}`);
+  if (!res.ok) throw Object.assign(new Error(`${method} ${path} -> ${res.status} ${await res.text()}`), { status: res.status });
   return res.status === 204 ? {} : res.json();
 }
 
@@ -96,8 +96,14 @@ async function drain() {
       try {
         await api(head.path, payload, head.method || "POST");
       } catch (err) {
-        console.warn("[ClearNote] send failed, will retry:", err.message);
-        break; // leave the queue intact; the next alarm retries
+        // The server no longer has this capture (deleted while it was open):
+        // ending it can never succeed, and waiting would hold up everything behind it.
+        const gone = err.status === 404 && head.path.endsWith("/end");
+        if (!gone) {
+          console.warn("[ClearNote] send failed, will retry:", err.message);
+          break; // leave the queue intact; the next alarm retries
+        }
+        console.warn("[ClearNote] capture is gone from the server; not ending it:", err.message);
       }
       const { [QUEUE_KEY]: cur = [] } = await chrome.storage.local.get(QUEUE_KEY);
       await chrome.storage.local.set({ [QUEUE_KEY]: cur.slice(take) });
@@ -182,7 +188,7 @@ chrome.alarms.onAlarm.addListener((a) => {
 // a reload, so reload, but never while a call or recording might be affected.
 
 const EXT_KEY = "cn_loaded_extension_commit";
-const CALL_TABS = ["https://meet.google.com/*", "https://*.zoom.us/*", "https://teams.microsoft.com/*", "https://teams.live.com/*"];
+const CALL_TABS = ["https://meet.google.com/*", "https://*.zoom.us/*", "https://teams.microsoft.com/*", "https://teams.live.com/*", "https://*.cloud.microsoft.com/*"];
 
 async function reloadIfUpdated({ justLoaded = false } = {}) {
   try {
@@ -604,7 +610,13 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   // stay "in progress" and its summary and audio processing can run.
   const { [SESSIONS_KEY]: sessions = {} } = await chrome.storage.session.get(SESSIONS_KEY);
   const sid = sessions[tabId]?.sessionId;
-  if (sid) await api(`/api/sessions/${encodeURIComponent(sid)}/end`, { endedAt: Date.now(), reason: "tab_closed" }).catch(() => {});
+  // Queued, not sent once: if the server can't be reached right now the capture
+  // would stay "in progress" for hours, holding back its own summary and every
+  // other recording waiting to be transcribed.
+  if (sid) {
+    await enqueue({ path: `/api/sessions/${encodeURIComponent(sid)}/end`, body: { endedAt: Date.now(), reason: "tab_closed" } });
+    drain();
+  }
   await forgetTabSession(tabId);
   await badge();
 });

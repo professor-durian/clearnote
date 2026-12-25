@@ -15,6 +15,7 @@ import { audioFields, AUDIO_DIR } from "./audio.js";
 import * as config from "./config.js";
 import * as drive from "./drive.js";
 import { connectionStatus } from "./google.js";
+import { stepStatus } from "./export.js";
 import { FFMPEG_BIN } from "./transcribe.js";
 import { meetingRule } from "./rules.js";
 import { chosenTranscript, TRANSCRIPT_LABEL } from "./transcripts.js";
@@ -140,6 +141,10 @@ export function notesTabs(m, audio = {}, myName = "") {
       notes.push(P("Decisions", { style: "HEADING_2" }));
       for (const d of s.decisions) notes.push(P(`• ${d}`));
     }
+    if (s.proposals?.length) {
+      notes.push(P("Raised, not decided", { style: "HEADING_2" }));
+      for (const d of s.proposals) notes.push(P(`• ${d}`));
+    }
   } else {
     notes.push(P("Summary", { style: "HEADING_2" }));
     notes.push(P(s?.notice || s?.error || "No summary yet. The full transcript is in the Transcript tab."));
@@ -151,6 +156,13 @@ export function notesTabs(m, audio = {}, myName = "") {
     for (const a of items) {
       const who = a.owner ? `${a.owner}: ` : "";
       notes.push(P(`☐ ${who}${a.text}${a.due ? ` (due ${a.due})` : ""}`, a.owner ? { bold: [2, 2 + who.length - 1] } : {}));
+    }
+  }
+  if (m.earlierSteps?.length) {
+    notes.push(P("From earlier calls", { style: "HEADING_2" }));
+    for (const a of m.earlierSteps) {
+      const st = `${stepStatus(a.followup)}: `;
+      notes.push(P(`• ${st}${a.owner ? `${a.owner}: ` : ""}${a.text}${a.followup.note ? `. ${a.followup.note}` : ""}${a.followup.at ? ` [${a.followup.at}]` : ""}`, { bold: [2, 2 + st.length - 1] }));
     }
   }
   if (s?.open_questions?.length) {

@@ -872,6 +872,17 @@ async function notesFallbackRound(now = Date.now()) {
   return done;
 }
 
+/** Open next steps from this capture's earlier calls. A capture joins its meeting lazily, so group first. */
+function earlierSteps(meetingId) {
+  try {
+    series.groupRound();
+    return series.earlierOpenSteps(meetingId);
+  } catch (err) {
+    console.warn(`[clearnote] earlier next steps not read: ${err.message}`);
+    return [];
+  }
+}
+
 async function summarizeOnly(meetingId, template) {
   const meeting = db.prepare(`SELECT * FROM meetings WHERE id = ?`).get(meetingId);
   if (!meeting) return;
@@ -911,7 +922,14 @@ async function summarizeOnly(meetingId, template) {
   // Hand the model the calendar event too: the agenda and the real invitee
   // names make for better owners than a caption spelling.
   const event = meeting.calendar_event_id ? getEvent(meeting.calendar_event_id) : null;
-  const context = { event, attendees: event?.attendees || [], profiles: people.profilesForMeeting(meetingId), ...whoWasThere(meetingId, segments, event) };
+  const context = {
+    event,
+    attendees: event?.attendees || [],
+    profiles: people.profilesForMeeting(meetingId),
+    ...whoWasThere(meetingId, segments, event),
+    // The same meeting's open next steps: this call may say what became of them.
+    earlier: earlierSteps(meetingId),
+  };
   try {
     const analysis = await analyzeMeeting(meeting, segments, template, context);
     // Recorded with the summary: which transcript it was written from.
@@ -1178,6 +1196,11 @@ app.patch(
       }
     }
     if (!sets.length) return res.status(400).json({ error: "nothing to update" });
+    // Unticking a step that a later call ticked off is you overruling it: its report goes too.
+    if (done === false) {
+      const f = db.prepare(`SELECT followup_json FROM action_items WHERE id = ?`).get(req.params.id)?.followup_json;
+      if (f && JSON.parse(f).ticked) sets.push("followup_json = NULL");
+    }
     db.prepare(`UPDATE action_items SET ${sets.join(", ")} WHERE id = ?`).run(
       ...vals,
       req.params.id,

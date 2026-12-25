@@ -21,6 +21,18 @@ const clock = (ms) => {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 };
 
+/** "12:05" or "72:10" (minutes run past the hour in notes) as milliseconds. */
+const clockMs = (at) => {
+  const m = String(at ?? "").match(/^(\d{1,3}):(\d{2})$/);
+  return m ? (Number(m[1]) * 60 + Number(m[2])) * 1000 : null;
+};
+const citeLink = (ms) => `<a href="#" class="cite" data-ms="${ms}" title="Open the transcript at this line">${clock(ms)}</a>`;
+/** Text from the notes, with each [mm:ss] as a link to that line of the transcript. */
+const cited = (text) => esc(text).replace(/\s*\[(\d{1,3}:\d{2})\]/g, (_, at) => ` ${citeLink(clockMs(at))}`);
+/** The same text with its [mm:ss] sources taken out, for copying and sending. */
+const uncited = (text) => String(text ?? "").replace(/\s*\[\d{1,3}:\d{2}\]/g, "");
+const STEP_STATUS = { done: "Done", still_open: "Still open", dropped: "Dropped" };
+
 const when = (ts) => {
   const d = new Date(ts);
   const today = new Date();
@@ -98,8 +110,9 @@ function notesText(m) {
     new Date(m.started_at).toLocaleString(),
     "",
     s.tldr || "",
-    ...(s.key_points || []).map((p) => `• ${p}`),
-    s.decisions?.length ? `\nDecisions:\n${s.decisions.map((d) => `• ${d}`).join("\n")}` : "",
+    ...(s.key_points || []).map((p) => `• ${uncited(p)}`),
+    s.decisions?.length ? `\nDecisions:\n${s.decisions.map((d) => `• ${uncited(d)}`).join("\n")}` : "",
+    s.proposals?.length ? `\nRaised, not decided:\n${s.proposals.map((d) => `• ${uncited(d)}`).join("\n")}` : "",
     m.actionItems?.length
       ? `\nNext steps:\n${m.actionItems.map((a) => `• ${a.text}${a.owner ? ` (${a.owner})` : ""}${a.due ? `, due ${a.due}` : ""}`).join("\n")}`
       : "",
@@ -794,12 +807,14 @@ function notesPanel(m) {
         }
       </section>
       ${
-        s.key_points?.length || s.decisions?.length || s.open_questions?.length
+        s.key_points?.length || s.decisions?.length || s.proposals?.length || s.open_questions?.length
           ? `<section class="panel">
-              ${s.key_points?.length ? `<h2>Details</h2><ul class="points">${s.key_points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
-              ${s.decisions?.length ? `<h3>Decisions</h3><ul class="points">${s.decisions.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
-              ${s.open_questions?.length ? `<h3>Open questions</h3><ul class="points">${s.open_questions.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+              ${s.key_points?.length ? `<h2>Details</h2><ul class="points">${s.key_points.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
+              ${s.decisions?.length ? `<h3>Decisions</h3><ul class="points">${s.decisions.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
+              ${s.proposals?.length ? `<h3>Raised, not decided</h3><ul class="points">${s.proposals.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
+              ${s.open_questions?.length ? `<h3>Open questions</h3><ul class="points">${s.open_questions.map((p) => `<li>${cited(p)}</li>`).join("")}</ul>` : ""}
               ${s.next_meeting ? `<p style="margin:12px 0 0"><b>Next meeting:</b> ${esc(s.next_meeting)}</p>` : ""}
+              ${[s.key_points, s.decisions, s.proposals, s.open_questions].flat().some((p) => /\[\d{1,3}:\d{2}\]/.test(p || "")) ? `<p class="muted small" style="margin:12px 0 0">Each time opens the transcript at the line the point rests on.</p>` : ""}
             </section>`
           : ""
       }
@@ -811,7 +826,16 @@ function notesPanel(m) {
                 .map(
                   (a) => `<div class="ai-item ${a.done ? "done" : ""}" data-id="${a.id}">
                     <sl-checkbox ${a.done ? "checked" : ""}></sl-checkbox>
-                    <div class="txt">${a.owner ? `<b>${esc(a.owner)}:</b> ` : ""}${esc(a.text)}${a.due ? ` <span class="muted">(due ${esc(a.due)})</span>` : ""}</div>
+                    <div><div class="txt">${a.owner ? `<b>${esc(a.owner)}:</b> ` : ""}${esc(a.text)}${a.due ? ` <span class="muted">(due ${esc(a.due)})</span>` : ""}${a.at_ms != null ? ` ${citeLink(a.at_ms)}` : ""}</div>
+                      ${
+                        a.followup
+                          ? `<div class="muted small">${STEP_STATUS[a.followup.status] || "Came up"}${a.followup.note ? `: ${esc(a.followup.note)}` : ""}${
+                              a.followup.from
+                                ? ` · <a href="#/m/${esc(a.followup.from)}/${a.followup.at ? `transcript?at=${clockMs(a.followup.at)}` : "notes"}">per the ${shortDay(a.followup.fromAt)} call</a>`
+                                : " · per a later call"
+                            }</div>`
+                          : ""
+                      }</div>
                   </div>`,
                 )
                 .join("")
@@ -821,7 +845,41 @@ function notesPanel(m) {
           <sl-input name="text" size="small" placeholder="Add a next step…" style="flex:1"></sl-input>
           <sl-button size="small" type="submit">Add</sl-button>
         </form>
+        ${
+          m.earlierSteps?.length
+            ? `<h3 style="margin:16px 0 4px">From earlier calls</h3>
+               <p class="muted small" style="margin:0 0 6px">What this call said about next steps from before. One it reports done is ticked off only when a line of the transcript backs it.</p>
+               ${m.earlierSteps
+                 .map(
+                   (a) => `<div class="ai-item ${a.done ? "done" : ""}" data-id="${a.id}">
+                     <sl-checkbox ${a.done ? "checked" : ""}></sl-checkbox>
+                     <div><div class="txt">${a.owner ? `<b>${esc(a.owner)}:</b> ` : ""}${esc(a.text)}</div>
+                       <div class="muted small"><b>${STEP_STATUS[a.followup.status] || "Came up"}</b>${a.followup.note ? `: ${esc(a.followup.note)}` : ""}${a.followup.at ? ` ${citeLink(clockMs(a.followup.at))}` : ""}
+                         · from <a href="#/m/${esc(a.meeting_id)}">${shortDay(a.meeting_at)}</a></div></div>
+                   </div>`,
+                 )
+                 .join("")}`
+            : ""
+        }
       </section>
+      ${
+        s.follow_up?.body
+          ? `<section class="panel" id="followup">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <h2 style="margin:0">Follow-up email</h2>
+                <div class="row" style="gap:6px">
+                  <sl-button size="small" id="fucopy"><sl-icon slot="prefix" name="clipboard"></sl-icon>Copy</sl-button>
+                  <sl-button size="small" id="fumail"><sl-icon slot="prefix" name="envelope"></sl-icon>Open in mail</sl-button>
+                </div>
+              </div>
+              <p class="muted small" style="margin:6px 0 10px">A draft, written from this call. Nothing is sent: Copy it, or open it in your mail app to edit${
+                m.spoke?.some((p) => p.email) ? " with the people on the call filled in" : ""
+              }.</p>
+              <p style="margin:0 0 6px"><b>${esc(s.follow_up.subject)}</b></p>
+              <div class="mailbody">${esc(s.follow_up.body)}</div>
+            </section>`
+          : ""
+      }
     </div>
     <aside class="side stack">
       <section class="panel">
@@ -999,7 +1057,30 @@ function transcriptPanel(m) {
   </section>`;
 }
 
+/** Play the recording from a moment of the call. Null when this capture has no audio. */
+let txPlayFrom = null;
+
+/** Open the transcript at the line being said at `ms`, mark it, and play from there if there is audio. */
+async function goToLine(ms) {
+  const tabs = document.getElementById("mtabs");
+  if (!tabs) return;
+  await showTab(tabs, "transcript");
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  let hit = null;
+  for (const l of tabs.querySelectorAll("div[data-tx]:not([hidden]) .line[data-ms]")) {
+    if (Number(l.dataset.ms) <= ms + 999) hit = l;
+    else break;
+  }
+  if (!hit) return notify("That line isn't in the transcript shown. Pick another transcript version to find it.", "warning");
+  hit.scrollIntoView({ block: "center" });
+  for (const was of tabs.querySelectorAll(".line.cited")) was.classList.remove("cited");
+  hit.classList.add("cited");
+  setTimeout(() => hit.classList.remove("cited"), 6000);
+  txPlayFrom?.(Number(hit.dataset.ms));
+}
+
 function wireTxPlayer() {
+  txPlayFrom = null;
   const box = document.getElementById("txplayer");
   if (!box) return;
   const players = [...box.querySelectorAll("audio")];
@@ -1060,6 +1141,10 @@ function wireTxPlayer() {
     goTo(Number(ts.parentElement.dataset.ms));
     play();
   });
+  txPlayFrom = (ms) => {
+    goTo(ms);
+    play();
+  };
 }
 
 function audioPanel(m) {
@@ -1156,6 +1241,26 @@ function wireMeeting(m) {
     row.classList.toggle("done", e.target.checked);
     await api(`/action-items/${row.dataset.id}`, { method: "PATCH", body: JSON.stringify({ done: e.target.checked }) });
   });
+  // A time in the notes or in an answer opens the transcript at that line.
+  document.getElementById("mtabs").addEventListener("click", (e) => {
+    const c = e.target.closest("a.cite[data-ms]");
+    if (!c) return;
+    e.preventDefault();
+    goToLine(Number(c.dataset.ms));
+  });
+  const fu = m.summary?.follow_up;
+  if (fu?.body && document.getElementById("fucopy")) {
+    document.getElementById("fucopy").onclick = async () => {
+      await navigator.clipboard.writeText(`${fu.subject}\n\n${fu.body}`);
+      notify("Follow-up email copied.", "success");
+    };
+    // Opens a draft in your own mail app; nothing leaves this computer until you send it there.
+    document.getElementById("fumail").onclick = () => {
+      const to = [...new Set((m.spoke || []).map((p) => p.email).filter(Boolean))].filter((e) => !(m.myEmails || []).includes(e.toLowerCase()));
+      if (!to.length && (m.silentInvitees || []).length === 0) notify("No addresses are known for this call: add them in your mail app.", "neutral");
+      location.href = `mailto:${to.map(encodeURIComponent).join(",")}?subject=${encodeURIComponent(fu.subject)}&body=${encodeURIComponent(fu.body)}`;
+    };
+  }
   document.getElementById("add-action").addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = e.target.querySelector("sl-input");
@@ -1220,7 +1325,7 @@ function wireMeeting(m) {
     chat.insertBefore(thinking, form);
     try {
       const { text } = await api(`/meetings/${m.id}/ask`, { method: "POST", body: JSON.stringify({ question: q, history }) });
-      thinking.textContent = text;
+      thinking.innerHTML = cited(text);
       history.push({ role: "user", content: q }, { role: "assistant", content: text });
     } catch (err) {
       thinking.textContent = err.message;
@@ -1452,6 +1557,29 @@ async function renderSeries(id) {
     <div class="grid">
       <div class="stack">
         <section class="panel stack" id="ssum">${seriesSummaryHtml(s)}</section>
+        ${
+          s.openStepList?.length
+            ? `<section class="panel" id="sopen">
+                <h2 style="margin:0 0 4px">Open next steps</h2>
+                <p class="muted small" style="margin:0 0 8px">${s.openSteps} not done across these captures${s.openSteps > s.openStepList.length ? `, newest ${s.openStepList.length} shown` : ""}. Each new call's summary checks them and notes here what it heard.</p>
+                ${s.openStepList
+                  .map(
+                    (a) => `<div class="ai-item" data-id="${a.id}">
+                      <sl-checkbox></sl-checkbox>
+                      <div><div class="txt">${a.owner ? `<b>${esc(a.owner)}:</b> ` : ""}${esc(a.text)}${a.due ? ` <span class="muted">(due ${esc(a.due)})</span>` : ""}</div>
+                        <div class="muted small">From <a href="#/m/${esc(a.meeting_id)}">${shortDay(a.capturedAt)}</a>${
+                          a.followup
+                            ? ` · <b>${STEP_STATUS[a.followup.status] || "Came up"}</b>${a.followup.note ? `: ${esc(a.followup.note)}` : ""}${
+                                a.followup.from ? ` (<a href="#/m/${esc(a.followup.from)}/${a.followup.at ? `transcript?at=${clockMs(a.followup.at)}` : "notes"}">${shortDay(a.followup.fromAt)} call</a>)` : ""
+                              }`
+                            : ""
+                        }</div></div>
+                    </div>`,
+                  )
+                  .join("")}
+              </section>`
+            : ""
+        }
         <section class="panel stack" id="chat">
           <h2 style="margin:0">Ask about this meeting</h2>
           <p class="muted small" style="margin:0">Answered from these ${s.count} captures only: their dates, people, summaries and the transcript lines that match your question. Each question uses your AI credits.</p>
@@ -1530,6 +1658,12 @@ async function renderSeries(id) {
     })
     .catch(() => {});
 
+  document.getElementById("sopen")?.addEventListener("sl-change", async (e) => {
+    const row = e.target.closest(".ai-item");
+    if (!row) return;
+    row.classList.toggle("done", e.target.checked);
+    await api(`/action-items/${row.dataset.id}`, { method: "PATCH", body: JSON.stringify({ done: e.target.checked }) });
+  });
   const name = document.getElementById("sname");
   name.onchange = async () => {
     if (!name.value.trim()) return void (name.value = s.name);
@@ -2963,7 +3097,11 @@ function route() {
     p.catch((err) => {
       view.innerHTML = `<p class="err">${esc(err.message)}</p>`;
     });
-  if (part === "m" && rest[0]) return show(renderMeeting(rest[0], rest[1] || "notes"));
+  if (part === "m" && rest[0]) {
+    // #/m/<id>/transcript?at=<ms> opens the transcript at that line.
+    const at = new URLSearchParams(location.hash.split("?")[1] || "").get("at");
+    return show(renderMeeting(rest[0], rest[1] || "notes").then(() => (at != null && Number.isFinite(Number(at)) ? goToLine(Number(at)) : null)));
+  }
   if (part === "meetings" && rest[0]) return show(renderSeries(rest[0]));
   if (part === "meetings") return show(renderSeriesList());
   if (part === "actions") return show(renderActions());

@@ -36,6 +36,9 @@ const section = (heading, lines) =>
  * @param {object} meeting a row from getMeeting() — segments and all
  * @returns {string} the whole meeting as plain text
  */
+/** What a later call said became of a next step, in a word or two. */
+export const stepStatus = (f) => ({ done: "Done", still_open: "Still open", dropped: "Dropped" })[f?.status] || "Came up";
+
 export function toText(meeting) {
   const s = meeting.summary || {};
   const out = [];
@@ -60,6 +63,7 @@ export function toText(meeting) {
   if (s.tldr) out.push("SUMMARY", s.tldr, "");
   out.push(...section("Key points", (s.key_points || []).map((p) => `- ${p}`)));
   out.push(...section("Decisions", (s.decisions || []).map((d) => `- ${d}`)));
+  out.push(...section("Raised, not decided", (s.proposals || []).map((d) => `- ${d}`)));
   out.push(
     ...section(
       "Action items",
@@ -67,6 +71,12 @@ export function toText(meeting) {
         const bits = [a.owner, a.due && `due ${a.due}`].filter(Boolean).join(", ");
         return `- [${a.done ? "x" : " "}] ${a.text}${bits ? ` (${bits})` : ""}`;
       }),
+    ),
+  );
+  out.push(
+    ...section(
+      "From earlier calls",
+      (meeting.earlierSteps || []).map((a) => `- ${stepStatus(a.followup)}: ${a.owner ? `${a.owner}: ` : ""}${a.text}${a.followup.note ? `. ${a.followup.note}` : ""}${a.followup.at ? ` [${a.followup.at}]` : ""}`),
     ),
   );
   out.push(...section("Open questions", (s.open_questions || []).map((q) => `- ${q}`)));

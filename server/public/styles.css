@@ -180,5 +180,9 @@ table.plain td { padding: 4px 0; border-top: 1px solid var(--sl-color-neutral-20
 .txplayer sl-icon-button { font-size: 20px; }
 .txplayer:has(audio) ~ div .line .ts, .txplayer ~ div[data-tx] .line .ts { cursor: pointer; }
 .txplayer ~ div[data-tx] .line .ts:hover { color: var(--sl-color-primary-600); text-decoration: underline; }
+.line.cited { background: color-mix(in srgb, var(--sl-color-warning-500) 22%, transparent); box-shadow: -8px 0 0 color-mix(in srgb, var(--sl-color-warning-500) 22%, transparent), 8px 0 0 color-mix(in srgb, var(--sl-color-warning-500) 22%, transparent); }
+a.cite { font-variant-numeric: tabular-nums; font-size: 0.86em; color: var(--muted); text-decoration: none; border-bottom: 1px dotted currentColor; white-space: nowrap; }
+a.cite:hover { color: var(--sl-color-primary-600); }
+.mailbody { white-space: pre-wrap; line-height: 1.55; border-left: 3px solid var(--sl-color-neutral-300); padding: 2px 0 2px 12px; }
 .line.now { background: color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent); box-shadow: -8px 0 0 color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent), 8px 0 0 color-mix(in srgb, var(--sl-color-primary-600) 12%, transparent); }
 section.panel:has(> .txplayer) { padding-bottom: 76px; }

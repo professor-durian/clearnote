@@ -113,6 +113,34 @@ function captures(seriesId) {
     .all(seriesId);
 }
 
+/** A meeting's next steps not yet done, newest capture first, each with the last word on it. */
+function openStepsOf(rows, max = 60) {
+  if (!rows.length) return [];
+  const at = new Map(rows.map((r) => [r.id, r]));
+  return db
+    .prepare(
+      `SELECT a.id, a.meeting_id, a.text, a.owner, a.due, a.followup_json FROM action_items a
+         JOIN meetings m ON m.id = a.meeting_id
+        WHERE a.done = 0 AND a.meeting_id IN (${rows.map(() => "?").join(",")})
+        ORDER BY m.started_at DESC, a.id LIMIT ?`,
+    )
+    .all(...rows.map((r) => r.id), max)
+    .map(({ followup_json, ...a }) => {
+      let f = null;
+      try {
+        f = followup_json ? JSON.parse(followup_json) : null;
+      } catch {
+        f = null;
+      }
+      const src = f?.from ? at.get(f.from) : null;
+      return {
+        ...a,
+        capturedAt: at.get(a.meeting_id)?.started_at ?? null,
+        followup: f ? { status: f.status, note: f.note, at: f.at, from: src ? f.from : null, fromAt: src?.started_at ?? null } : null,
+      };
+    });
+}
+
 /** Everything about one meeting: its captures, who comes, how long it runs. */
 export function getSeries(id) {
   const s = db.prepare(`SELECT * FROM series WHERE id = ?`).get(id);
@@ -153,6 +181,7 @@ export function getSeries(id) {
     totalMs: lengths.reduce((a, b) => a + b, 0),
     steps: steps.n,
     openSteps: steps.open,
+    openStepList: openStepsOf(rows),
     count: rows.length,
     first: rows.at(-1)?.started_at || null,
     last: rows[0]?.started_at || null,
@@ -223,6 +252,39 @@ export function createSeriesFrom(meetingId) {
   return id;
 }
 
+/**
+ * Next steps still open from earlier captures of the same meeting, newest
+ * first: what the next call's summary is asked to check. One this capture
+ * itself ticked off (on an earlier summary of it) counts as open, so writing
+ * the summary again reports on it again.
+ */
+export function earlierOpenSteps(meetingId, { captures = 8, max = 40 } = {}) {
+  const m = db.prepare(`SELECT series_id, started_at FROM meetings WHERE id = ?`).get(meetingId);
+  if (!m?.series_id) return [];
+  return db
+    .prepare(
+      `SELECT a.id, a.text, a.owner, a.due, a.done, a.followup_json, c.started_at
+         FROM action_items a JOIN meetings c ON c.id = a.meeting_id
+        WHERE c.id IN (SELECT id FROM meetings WHERE series_id = ? AND started_at < ? AND id != ? ORDER BY started_at DESC LIMIT ?)
+        ORDER BY c.started_at DESC, a.id`,
+    )
+    .all(m.series_id, m.started_at, meetingId, captures)
+    .map((r) => {
+      let f = null;
+      try {
+        f = r.followup_json ? JSON.parse(r.followup_json) : null;
+      } catch {
+        f = null;
+      }
+      const mine = f?.from === meetingId;
+      if (r.done && !(mine && f.ticked)) return null;
+      if (f?.status === "dropped" && !mine) return null;
+      return { id: r.id, text: r.text, owner: r.owner, due: r.due, day: day(r.started_at), note: !mine && f?.status === "still_open" ? f.note : null };
+    })
+    .filter(Boolean)
+    .slice(0, max);
+}
+
 export const seriesOf = (meetingId) => {
   const r = db.prepare(`SELECT s.id, s.name FROM meetings m JOIN series s ON s.id = m.series_id WHERE m.id = ?`).get(meetingId);
   return r || null;
@@ -280,7 +342,16 @@ export function seriesContext(id, question, { maxExcerpts = 60, maxCaptures = 80
   s.captures.forEach((c, i) => {
     const row = full.get(c.id);
     const sum = row?.summary_json ? JSON.parse(row.summary_json) : {};
-    const steps = db.prepare(`SELECT text, owner, done FROM action_items WHERE meeting_id = ?`).all(c.id);
+    const steps = db.prepare(`SELECT text, owner, done, followup_json FROM action_items WHERE meeting_id = ?`).all(c.id);
+    // What a later call said about a step, so the overview doesn't list a dropped one as open.
+    const heard = (a) => {
+      try {
+        const f = a.followup_json ? JSON.parse(a.followup_json) : null;
+        return f && f.status !== "done" ? ` [${f.status === "dropped" ? "dropped" : "still open"}${f.note ? `: ${f.note}` : ""}]` : "";
+      } catch {
+        return "";
+      }
+    };
     parts.push(
       `[#${i + 1}] ${day(c.started_at)} · "${c.title}"${c.lengthMs ? ` · ${Math.round(c.lengthMs / 60000)} min` : ""} · ${c.people.map((p) => p.name).join(", ") || "people not recorded"}`,
       ...[
@@ -288,7 +359,7 @@ export function seriesContext(id, question, { maxExcerpts = 60, maxCaptures = 80
         sum.tldr,
         sum.key_points?.length && `Key points: ${sum.key_points.join(" | ")}`,
         sum.decisions?.length && `Decisions: ${sum.decisions.join(" | ")}`,
-        steps.length && `Next steps: ${steps.map((a) => `${a.text}${a.owner ? ` (${a.owner})` : ""}${a.done ? " [done]" : ""}`).join(" | ")}`,
+        steps.length && `Next steps: ${steps.map((a) => `${a.text}${a.owner ? ` (${a.owner})` : ""}${a.done ? " [done]" : heard(a)}`).join(" | ")}`,
       ]
         .filter(Boolean)
         .map((l) => `  ${l}`),

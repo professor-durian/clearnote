@@ -14,6 +14,13 @@ import path from "node:path";
 
 const FILE = process.env.CLEARNOTE_SETTINGS || path.join(os.homedir(), ".clearnote", "settings.json");
 
+// "The newest Opus" as a choice, so no version is written into the code or the
+// settings and a new one is picked up by itself. OpenRouter has its own name
+// for it; Anthropic's API has none, so ai.js finds it in Anthropic's list of
+// models when a call is made.
+export const NEWEST_OPUS = "latest:opus";
+export const OPENROUTER_NEWEST_OPUS = "~anthropic/claude-opus-latest";
+
 /** key -> { env, secret, default, local }. `local` settings belong to one computer and are never shared. */
 export const FIELDS = {
   // capture (read by the extension)
@@ -48,9 +55,9 @@ export const FIELDS = {
   aiPrimary: { default: "anthropic" }, // "anthropic" | "openrouter"
   aiBackup: { default: true }, // try the other provider if the primary fails
   anthropicKey: { env: "ANTHROPIC_API_KEY", secret: true, default: "" },
-  anthropicModel: { env: "CLEARNOTE_MODEL", default: "claude-opus-5-5" },
+  anthropicModel: { env: "CLEARNOTE_MODEL", default: NEWEST_OPUS },
   openrouterKey: { env: "OPENROUTER_API_KEY", secret: true, default: "" },
-  openrouterModel: { env: "OPENROUTER_MODEL", default: "anthropic/claude-opus-5.5" },
+  openrouterModel: { env: "OPENROUTER_MODEL", default: OPENROUTER_NEWEST_OPUS },
   // Saving to Google Drive / this computer
   saveNotes: { default: false }, // a Google Doc per meeting
   notesFolderName: { default: "ClearNote" }, // the one ClearNote folder in Drive; notes at its top

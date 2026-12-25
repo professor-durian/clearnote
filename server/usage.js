@@ -33,16 +33,26 @@ CREATE INDEX IF NOT EXISTS ai_usage_meeting ON ai_usage(meeting_id);
 export const PRICES = {
   "claude-fable-5-2": [8, 40, 0.2, 10],
   "claude-fable-5-1": [10, 50, 0.25, 12.5],
+  "claude-opus-5-6": [4, 20, 0.2, 5],
   "claude-opus-5-5": [4, 20, 0.2, 5],
   "claude-opus-5": [5, 25, 0.5, 6.25],
   "claude-opus-4-8": [5, 25, 0.5, 6.25],
+  "claude-sonnet-5-6": [2, 10, 0.1, 2.5],
   "claude-sonnet-5-5": [2, 10, 0.1, 2.5],
   "claude-sonnet-5": [2, 10, 0.2, 2.5],
   "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125],
 };
 
+// A model newer than the table: its price as read from a live list (see ai.js),
+// so a newly released model isn't logged as "price unknown" until someone edits this file.
+const learned = {};
+export function learnPrice(model, prices) {
+  if (!PRICES[model] && prices.every((n) => Number.isFinite(n) && n >= 0)) learned[model] = prices;
+}
+export const priceOf = (model) => PRICES[model] || learned[model] || null;
+
 export function estimateAnthropicCost(model, u = {}) {
-  const p = PRICES[model];
+  const p = priceOf(model);
   if (!p) return null;
   const per = (n, price) => ((n || 0) / 1e6) * price;
   return (

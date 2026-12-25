@@ -151,6 +151,10 @@ function addColumn(table, column, definition) {
   }
 }
 addColumn("meetings", "calendar_event_id", "TEXT");
+addColumn("action_items", "at_ms", "INTEGER"); // where in the call it was said
+// What a later call of the same meeting said about it:
+// { status: done|still_open|dropped, note, at, from: that capture's id, checkedAt, ticked }
+addColumn("action_items", "followup_json", "TEXT");
 addColumn("meetings", "previous_summary_json", "TEXT"); // older single "earlier summary" (folded into versions)
 // Every summary written for a meeting: [{at, source, summary}], oldest first.
 addColumn("meetings", "summary_versions_json", "TEXT");
@@ -279,7 +283,8 @@ export const addSegments = db.transaction((meetingId, segments) => {
 });
 
 export function closeMeeting(meetingId, { endedAt, speakers = [] }) {
-  db.prepare(`UPDATE meetings SET ended_at = ?, status = 'processing' WHERE id = ?`).run(
+  // Never before it began: an end time from a wrong clock would give the capture a negative length.
+  db.prepare(`UPDATE meetings SET ended_at = MAX(?, started_at + 1000), status = 'processing' WHERE id = ?`).run(
     endedAt,
     meetingId,
   );
@@ -385,11 +390,10 @@ export function getMeeting(meetingId) {
       /* People not set up yet */
     }
   }
+  // Your own addresses: never paired with someone else by elimination.
+  const mine = [db.prepare(`SELECT email FROM google_account WHERE id = 1`).get()?.email, ...String(config.get("otherEmails") || "").split(/[\s,;]+/)].filter(Boolean);
   const { spoke, silent } = invited
-    ? reconcileParticipants(speakers, invited, {
-        // Your own addresses: never paired with someone else by elimination.
-        mine: [db.prepare(`SELECT email FROM google_account WHERE id = 1`).get()?.email, ...String(config.get("otherEmails") || "").split(/[\s,;]+/)].filter(Boolean),
-      })
+    ? reconcileParticipants(speakers, invited, { mine })
     : { spoke: speakers.map((s) => ({ speaker: s, email: null, name: s })), silent: [] };
 
   return {
@@ -398,6 +402,7 @@ export function getMeeting(meetingId) {
     summaryVersions: summaryVersions(m),
     calendarEvent: event,
     spoke,
+    myEmails: mine.map((e) => e.toLowerCase()),
     // Invited but never heard from — the thing a transcript alone cannot tell you.
     silentInvitees: silent,
     participants: db
@@ -408,9 +413,8 @@ export function getMeeting(meetingId) {
       .prepare(`SELECT tag FROM tags WHERE meeting_id = ? ORDER BY tag`)
       .all(meetingId)
       .map((r) => r.tag),
-    actionItems: db
-      .prepare(`SELECT * FROM action_items WHERE meeting_id = ? ORDER BY done, id`)
-      .all(meetingId),
+    actionItems: actionItemsOf(meetingId),
+    earlierSteps: earlierUpdates(meetingId),
     insights: db.prepare(`SELECT * FROM insights WHERE meeting_id = ? ORDER BY id`).all(meetingId),
     segments: getSegments(meetingId),
   };
@@ -486,6 +490,75 @@ export function searchSegments(q, limit = 80) {
     .all(ftsQuery(q), limit);
 }
 
+const withFollowup = ({ followup_json, ...a }) => {
+  let f = null;
+  try {
+    f = followup_json ? JSON.parse(followup_json) : null;
+  } catch {
+    f = null;
+  }
+  if (!f) return { ...a, followup: null };
+  // The capture that reported it, for the link. It may have been deleted since.
+  const src = f.from ? db.prepare(`SELECT title, started_at FROM meetings WHERE id = ?`).get(f.from) : null;
+  return { ...a, followup: { ...f, from: src ? f.from : null, fromTitle: src?.title ?? null, fromAt: src?.started_at ?? null } };
+};
+
+/** A capture's next steps, each with what a later call said about it, if one did. */
+export function actionItemsOf(meetingId) {
+  return db.prepare(`SELECT * FROM action_items WHERE meeting_id = ? ORDER BY done, id`).all(meetingId).map(withFollowup);
+}
+
+/** Next steps from earlier captures that this capture reported on. */
+export function earlierUpdates(meetingId) {
+  return db
+    .prepare(
+      `SELECT a.*, m.title AS meeting_title, m.started_at AS meeting_at FROM action_items a
+         JOIN meetings m ON m.id = a.meeting_id
+        WHERE a.followup_json IS NOT NULL AND json_extract(a.followup_json, '$.from') = ? AND a.meeting_id != ?
+        ORDER BY m.started_at DESC, a.id`,
+    )
+    .all(meetingId, meetingId)
+    .map(withFollowup);
+}
+
+/**
+ * Record what a capture said about next steps from earlier ones. A step is
+ * ticked off only when the call says it is done and a transcript line backs
+ * that; otherwise its status is noted and the box is left alone. Summarising
+ * the same capture again replaces what it reported before, and a newer
+ * capture's word is never overwritten by an older one's.
+ */
+export const saveFollowups = db.transaction((meetingId, earlier = []) => {
+  const me = db.prepare(`SELECT started_at FROM meetings WHERE id = ?`).get(meetingId);
+  if (!me) return 0;
+  for (const r of db.prepare(`SELECT id, followup_json FROM action_items WHERE json_extract(followup_json, '$.from') = ?`).all(meetingId)) {
+    const f = JSON.parse(r.followup_json);
+    db.prepare(`UPDATE action_items SET followup_json = NULL, done = CASE WHEN ? = 1 THEN 0 ELSE done END WHERE id = ?`).run(f.ticked ? 1 : 0, r.id);
+  }
+  let n = 0;
+  for (const e of earlier) {
+    const row = db
+      .prepare(
+        `SELECT a.done, a.followup_json, m.started_at FROM action_items a JOIN meetings m ON m.id = a.meeting_id
+          WHERE a.id = ? AND a.meeting_id != ?`,
+      )
+      .get(e.id, meetingId);
+    if (!row || row.started_at >= me.started_at) continue;
+    if (row.followup_json) {
+      const newer = db.prepare(`SELECT started_at FROM meetings WHERE id = ?`).get(JSON.parse(row.followup_json).from);
+      if (newer && newer.started_at > me.started_at) continue;
+    }
+    const ticked = e.status === "done" && !!e.at && !row.done;
+    db.prepare(`UPDATE action_items SET followup_json = ?, done = ? WHERE id = ?`).run(
+      JSON.stringify({ status: e.status, note: e.note ?? null, at: e.at ?? null, from: meetingId, checkedAt: Date.now(), ticked }),
+      ticked ? 1 : row.done,
+      e.id,
+    );
+    n++;
+  }
+  return n;
+});
+
 export const saveAnalysis = db.transaction((meetingId, analysis) => {
   // Every summary is kept as a version, so an earlier one can be picked again.
   if (analysis.summary && (analysis.summary.tldr || analysis.summary.headline)) {
@@ -505,13 +578,18 @@ export const saveAnalysis = db.transaction((meetingId, analysis) => {
   db.prepare(`DELETE FROM insights WHERE meeting_id = ?`).run(meetingId);
   db.prepare(`DELETE FROM tags WHERE meeting_id = ?`).run(meetingId);
 
+  // What is left is yours: added by hand or ticked off. Don't write those again.
+  const same = (t) => String(t).trim().toLowerCase();
+  const kept = new Set(db.prepare(`SELECT text FROM action_items WHERE meeting_id = ?`).all(meetingId).map((r) => same(r.text)));
   const ai = db.prepare(
-    `INSERT INTO action_items (meeting_id, text, owner, due, priority, quote, source, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'ai', ?)`,
+    `INSERT INTO action_items (meeting_id, text, owner, due, priority, quote, at_ms, source, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'ai', ?)`,
   );
   for (const a of analysis.actionItems ?? []) {
-    ai.run(meetingId, a.text, a.owner ?? null, a.due ?? null, a.priority ?? null, a.quote ?? null, Date.now());
+    if (kept.has(same(a.text))) continue;
+    ai.run(meetingId, a.text, a.owner ?? null, a.due ?? null, a.priority ?? null, a.quote ?? null, a.atMs ?? null, Date.now());
   }
+  saveFollowups(meetingId, analysis.earlier);
 
   const ins = db.prepare(
     `INSERT INTO insights (meeting_id, kind, speaker, quote, note) VALUES (?, ?, ?, ?, ?)`,

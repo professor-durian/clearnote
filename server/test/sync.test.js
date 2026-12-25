@@ -80,3 +80,9 @@ test("content from a computer on another version isn't sent straight back", () =
 test("an unused column doesn't change a meeting's hash", () => {
   assert.equal(sync.hashOf({ a: 1, later: null }), sync.hashOf({ a: 1 }));
 });
+
+test("a failing sync waits longer each round, up to half an hour, and never less than the usual gap", () => {
+  const every = 2 * 60 * 1000;
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 50].map((n) => sync.nextSyncDelay(every, n) / 60000), [2, 4, 8, 16, 30, 30, 30]);
+  assert.equal(sync.nextSyncDelay(45 * 60 * 1000, 3), 45 * 60 * 1000);
+});

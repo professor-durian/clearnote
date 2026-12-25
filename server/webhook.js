@@ -104,9 +104,19 @@ export function meetingPayload(id) {
     recordedOn: m.sync_device || deviceName(),
     transcriptSource: { audio: "audio+captions", captions: "captions", google: "google-meet" }[picked.source] || "captions",
     summary: m.summary
-      ? { headline: s.headline || null, tldr: s.tldr || null, keyPoints: s.key_points || [], decisions: s.decisions || [], openQuestions: s.open_questions || [] }
+      ? {
+          headline: s.headline || null,
+          tldr: s.tldr || null,
+          keyPoints: s.key_points || [],
+          decisions: s.decisions || [],
+          proposals: s.proposals || [],
+          openQuestions: s.open_questions || [],
+          followUpEmail: s.follow_up || null,
+        }
       : null,
     actionItems: m.actionItems.map((x) => ({ text: x.text, owner: x.owner, due: x.due, priority: x.priority, done: !!x.done })),
+    // What this call said about next steps from earlier calls of the same meeting.
+    earlierSteps: (m.earlierSteps || []).map((x) => ({ text: x.text, owner: x.owner, status: x.followup.status, note: x.followup.note, done: !!x.done, fromMeetingId: x.meeting_id })),
     people: [
       ...m.spoke.map((p) => person(p.name || p.speaker, p.email, true)),
       ...m.silentInvitees.map((p) => person(p.name, p.email, false)),

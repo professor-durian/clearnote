@@ -47,6 +47,8 @@ for (const [c, def] of [
   if (!cols("meetings").includes(c)) db.exec(`ALTER TABLE meetings ADD COLUMN ${c} ${def}`);
 }
 
+let failures = 0; // rounds in a row that failed
+let loggedError = null; // the last failure written to the log
 const state = { running: false, lastAt: null, error: null, sent: 0, received: 0, removed: 0, settingsAt: null, settingsFrom: null };
 export const syncState = () => ({ ...state, enabled: syncEnabled(), device: deviceName() });
 
@@ -275,9 +277,16 @@ export async function syncNow() {
     }
     await syncShared({ folderId, file: sharedFile, me, myName });
     Object.assign(state, { lastAt: Date.now(), error: null, sent, received, removed });
+    if (failures) console.log(`[clearnote] sync is working again (${failures} failed ${failures === 1 ? "try" : "tries"})`);
+    failures = 0;
+    loggedError = null;
   } catch (err) {
     state.error = String(err.message || err).slice(0, 300);
-    console.error("[clearnote] sync failed:", state.error);
+    failures++;
+    // Being offline is the usual reason, and it lasts: say it once, and again
+    // only if the reason changes, so a real fault isn't buried under repeats.
+    if (state.error !== loggedError) console.error("[clearnote] sync failed:", state.error);
+    loggedError = state.error;
   } finally {
     state.running = false;
   }
@@ -345,9 +354,15 @@ export async function markDeleted(meetingId, fileId) {
   }
 }
 
+/** How long to wait for the next round: the usual gap, doubling after each failed round up to half an hour. */
+export const nextSyncDelay = (everyMs, failed) => Math.min(everyMs * 2 ** Math.min(failed, 5), Math.max(everyMs, 30 * 60 * 1000));
+
 let timer = null;
 export function startSyncLoop(everyMs = 3 * 60 * 1000) {
-  clearInterval(timer);
-  setTimeout(() => syncNow().catch(() => {}), 15_000);
-  timer = setInterval(() => syncNow().catch(() => {}), everyMs);
+  clearTimeout(timer);
+  const round = async () => {
+    await syncNow().catch(() => {});
+    timer = setTimeout(round, nextSyncDelay(everyMs, failures));
+  };
+  timer = setTimeout(round, 15_000);
 }

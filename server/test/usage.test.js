@@ -29,3 +29,14 @@ test("calls are logged with exact OpenRouter costs and estimated Anthropic ones"
   assert.equal(or.cost_exact, 1);
   assert.equal(r.recent.find((x) => x.error === "boom").ok, 0);
 });
+
+test("a model newer than the price table is priced from a live list, and never overrides the table", async () => {
+  const { learnPrice, priceOf } = await import("../usage.js");
+  assert.equal(priceOf("claude-opus-9-9"), null);
+  learnPrice("claude-opus-9-9", [3, 15, 0.3, 3.75]);
+  assert.ok(Math.abs(estimateAnthropicCost("claude-opus-9-9", { input_tokens: 1_000_000, output_tokens: 1_000_000 }) - 18) < 1e-9);
+  learnPrice("claude-opus-5-5", [99, 99, 99, 99]); // the table wins
+  assert.equal(priceOf("claude-opus-5-5")[0], 4);
+  learnPrice("claude-opus-9-8", [-1, NaN, 0, 0]); // a placeholder price is not a price
+  assert.equal(priceOf("claude-opus-9-8"), null);
+});

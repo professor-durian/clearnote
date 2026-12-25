@@ -28,3 +28,10 @@ test("heavy work waits while a call is being captured here, and only then", asyn
   assert.equal(callInProgress(), false);
   assert.deepEqual(gently("whisper-cli", ["-m", "x"]), ["/usr/bin/nice", ["-n", "15", "whisper-cli", "-m", "x"]]);
 });
+
+test("a capture never ends before it began", () => {
+  const startedAt = Date.now() - 60_000;
+  const id = openMeeting({ meetingKey: "k-neg", platform: "zoom", platformLabel: "Zoom", title: "Wrong clock", url: "", startedAt });
+  closeMeeting(id, { endedAt: startedAt - 11 * 3600e3, speakers: [] });
+  assert.equal(db.prepare(`SELECT ended_at FROM meetings WHERE id = ?`).get(id).ended_at, startedAt + 1000);
+});

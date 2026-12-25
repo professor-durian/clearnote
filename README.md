@@ -2,13 +2,15 @@
 
 Captures Google Meet, Zoom and Teams transcripts from the **captions the platform
 already generates**, then writes the summary, action items and insights. No bot
-joins the call, and no audio is recorded.
+joins the call. Recording the call's audio is optional and starts only when you
+click: the recording is then transcribed on your Mac and combined with the
+captions.
 
 ```
 ┌──────────────────────┐        ┌───────────────────────┐        ┌──────────────┐
 │ Chrome extension     │        │ Local server          │        │ Claude       │
 │                      │ HTTP   │                       │  API   │              │
-│ caption DOM ──────▶  │ ─────▶ │  SQLite + FTS5        │ ─────▶ │ opus-5-5     │
+│ caption DOM ──────▶  │ ─────▶ │  SQLite + FTS5        │ ─────▶ │ newest Opus  │
 │ segmenter            │        │  dashboard            │ ◀───── │ structured   │
 │ in-call sidebar      │        │                       │        │ output       │
 └──────────────────────┘        └───────────────────────┘        └──────────────┘
@@ -18,8 +20,8 @@ joins the call, and no audio is recorded.
 
 Every meeting platform can already transcribe live, for accessibility. The
 extension turns those captions on and reads them out of the page. That is why
-nothing joins your call and nothing records audio — the platform does the speech
-recognition, ClearNote does everything after it.
+nothing joins your call and, unless you start a recording, nothing records audio
+— the platform does the speech recognition, ClearNote does everything after it.
 
 The hard part is not reading the captions, it is that **captions are not a
 transcript**. Platforms render one caption block per speaker and rewrite it in
@@ -112,6 +114,17 @@ never spoke; asks instead of guessing when two events overlap.
 action items with owner, due date and priority; insights (objections, buying
 signals, risks, competitor mentions, pricing, commitments); auto-tagging;
 per-meeting chat.
+
+**Notes you can check** — each point carries the time of the transcript line
+it rests on: click it to open that line, and to hear it if the call was
+recorded. A time that matches no line is dropped rather than shown. What was
+agreed is listed apart from what was only raised.
+
+**Follow-through** — when a call belongs to a recurring meeting, its summary is
+handed the next steps still open from earlier calls and reports what it heard:
+done, still open or dropped. One is ticked off only when a line of the
+transcript says so. The meeting's page lists what is still open. A follow-up
+email is drafted with the summary; nothing is sent.
 
 **The transcript** — full text with timestamps, editable in place, speaker
 rename across the whole meeting, full-text search across every meeting.
@@ -215,7 +228,7 @@ Nothing in Google Contacts is changed.
 
 Captions **are** the transcription engine. Meet, Zoom and Teams only run speech
 recognition while captions are enabled; with them off there is no text anywhere
-in the page, and a botless tool that does not record audio has nothing to read.
+in the page, and unless the audio is being recorded there is nothing to read.
 Every botless extension works this way — IceCubes lists "captions enabled" as a
 requirement for Google Meet too.
 
@@ -236,9 +249,10 @@ appears in ClearNote's own panel. It is off by default — hiding an
 accessibility feature is not something to do to someone silently, and anyone
 screen-sharing with you may be reading them.
 
-The alternative is to capture tab audio and transcribe it yourself, which works
-without captions but means recording the meeting — a different product with
-different consent implications.
+The alternative is to record the tab's audio and transcribe it on your Mac, which
+ClearNote also does when you start a recording (Settings › Recording). It works
+without captions, but it is recording the meeting, with the consent that
+implies: tell the people on the call.
 
 ## Debug mode — tuning selectors against a real call
 
@@ -368,8 +382,12 @@ from now; *Also send past captures* sends the rest.
     "startedAt": "…", "endedAt": "…",
     "recordedOn": "Scott’s MacBook Air",
     "transcriptSource": "captions | audio+captions",
-    "summary": { "headline": "…", "tldr": "…", "keyPoints": [], "decisions": [], "openQuestions": [] },
+    "summary": {
+      "headline": "…", "tldr": "…", "keyPoints": [], "decisions": [], "proposals": [], "openQuestions": [],
+      "followUpEmail": { "subject": "…", "body": "…" }
+    },
     "actionItems": [{ "text": "…", "owner": "…", "due": "…", "priority": "…", "done": false }],
+    "earlierSteps": [{ "text": "…", "owner": "…", "status": "done | still_open | dropped", "note": "…", "done": true, "fromMeetingId": "…" }],
     "people": [{ "name": "…", "email": "…", "spoke": true, "self": false, "organizer": false }],
     "calendarEvent": {
       "id": "…", "seriesId": "… (recurring events)", "calendarId": "…", "account": "you@example.com",
@@ -384,6 +402,11 @@ from now; *Also send past captures* sends the rest.
   }
 }
 ```
+
+A point in `keyPoints`, `decisions`, `proposals` (raised, not decided) or
+`openQuestions` may end in `[mm:ss]`: the transcript line it rests on.
+`followUpEmail` is null when there is nothing to send. `earlierSteps` is what
+this call said about open next steps from earlier calls of the same meeting.
 
 `startedAt` is when you joined; `calendarEvent.scheduledStart` is the
 calendar's time. `meeting.deleted` carries only `{ "id", "revision" }`.
@@ -482,10 +505,11 @@ speech; and simultaneous speakers coming out in the wrong order.
 
 ## Limits, honestly
 
-- **Accuracy is the platform's.** ClearNote cannot be more accurate than Meet's
-  or Zoom's captions, and those are noticeably worse than Whisper on accented
-  speech, crosstalk and technical vocabulary. The AI prompt is written to read
-  through that noise rather than quote it.
+- **Accuracy is the platform's, unless you record.** From captions alone
+  ClearNote cannot be more accurate than Meet's or Zoom's, and those are
+  noticeably worse than Whisper on accented speech, crosstalk and technical
+  vocabulary. The AI prompt is written to read through that noise rather than
+  quote it. A recorded call is transcribed with Whisper on your Mac instead.
 - **Captions must be available.** Zoom and Teams need the web client, not the
   desktop app — a content script cannot reach a native window. On Zoom, captions
   may be off at the account level, which only an admin can change.
